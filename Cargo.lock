@@ -1521,7 +1521,7 @@ dependencies = [
  "jni",
  "log",
  "odoh-rs",
- "rand 0.10.1",
+ "rand 0.9.5",
  "regex",
  "reqwest",
  "rustls-platform-verifier",
