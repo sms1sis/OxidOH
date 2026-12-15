@@ -3,14 +3,49 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
+// Keep the Android half of rustls-platform-verifier in lockstep with the Rust crate
+// by reading the locked `rustls-platform-verifier-android` version from Cargo.lock.
+abstract class RustlsVersion implements ValueSource<String, RustlsVersion.Params> {
+    interface Params extends ValueSourceParameters {
+        RegularFileProperty getLockFile()
+    }
+
+    static final String CRATE_NAME = "rustls-platform-verifier-android"
+
+    @Override
+    String obtain() {
+        def lockFile = parameters.lockFile.get().asFile
+        def lines = lockFile.readLines()
+        def idx = lines.findIndexOf { it.trim() == "name = \"$CRATE_NAME\"" }
+        def version = idx < 0 ? null : lines.drop(idx + 1)
+            .find { it.stripLeading().startsWith("version = ") }
+            ?.find(/"([^"]*)"/) { match, v -> v }
+        if (!version) throw new GradleException("$CRATE_NAME not found in $lockFile")
+        return version
+    }
+}
+
+def rustlsPlatformVerifierVersion = providers.of(RustlsVersion) { spec ->
+    spec.parameters.lockFile.set(layout.projectDirectory.file("../../Cargo.lock"))
+}
+
+configurations.configureEach { configuration ->
+    configuration.resolutionStrategy.eachDependency { details ->
+        if (details.requested.group == "org.rustls" && details.requested.name == "rustls-platform-verifier") {
+            details.useVersion(rustlsPlatformVerifierVersion.get())
+            details.because("native component version must be identical to version of ${RustlsVersion.CRATE_NAME}")
+        }
+    }
+}
+
 android {
     namespace = "io.github.sms1sis.oxidoh"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.github.sms1sis.oxidoh"
         minSdk = 23
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 8
         versionName = "0.4.2"
 
@@ -77,5 +112,6 @@ dependencies {
     implementation 'androidx.compose.material:material-icons-extended:1.7.8'
     implementation 'androidx.lifecycle:lifecycle-service:2.9.4'
     implementation 'com.google.android.material:material:1.14.0'
-    implementation 'rustls:rustls-platform-verifier:0.1.1'
+    // Version is selected from Cargo.lock (see RustlsVersion above)
+    implementation 'org.rustls:rustls-platform-verifier'
 }

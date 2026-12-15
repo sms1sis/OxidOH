@@ -7,27 +7,27 @@ edition = "2024"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-tokio = { version = "1.52.3", features = ["full"] }
+tokio = { version = "1.54.2", features = ["full"] }
 reqwest = { version = "0.13.4", features = ["rustls", "socks", "http2", "gzip", "deflate"], default-features = false }
 hickory-resolver = "0.26.1" # Formerly trust-dns
-odoh-rs = "1.0.4"
-dnsstamps = "0.1.10"
-anyhow = "1.0.102"
+odoh-rs = "1.0.5"
+dnsstamps = "0.1.12"
+anyhow = "1.0.105"
 bytes = "1.11.1"
-jni = { version = "0.22.4", optional = true }
+jni = { version = "0.22.5", optional = true }
 android_logger = "0.15.1"
-log = "0.4.30"
-base64 = "0.22.1"
-rand = "0.9.5"
-futures-util = "0.3.32"
+log = "0.4.35"
+base64 = "0.23.1"
+rand = "0.10.5"
+futures-util = "0.3.34"
 hex = "0.4.3"
 tokio-util = "0.7.18"
-chrono = "0.4.44"
-rustls-platform-verifier = { version = "0.7.0", features = ["jni"] }
-tracing = "0.1.44"
-clap = { version = "4.6.1", features = ["derive"] }
-tracing-subscriber = "0.3.23"
-regex = "1.12.3"
+chrono = "0.4.46"
+rustls-platform-verifier = { version = "0.7.1", features = ["jni"] }
+tracing = "0.1.45"
+clap = { version = "4.6.10", features = ["derive"] }
+tracing-subscriber = "0.3.24"
+regex = "1.13.2"
 
 
 
