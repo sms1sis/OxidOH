@@ -80,7 +80,7 @@ fun AppSelectionScreen(
                 items(filteredApps, key = { it.packageName }) { app ->
                     val isExcluded = excludedApps.contains(app.packageName)
                     ListItem(
-                        headlineContent = { Text(app.name, fontWeight = FontWeight.SemiBold) },
+                        content = { Text(app.name, fontWeight = FontWeight.SemiBold) },
                         supportingContent = { Text(app.packageName, style = MaterialTheme.typography.bodySmall) },
                         leadingContent = {
                             Image(
