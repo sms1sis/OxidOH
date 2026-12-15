@@ -50,7 +50,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.sms1sis.oxidoh"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 37
         versionCode = 8
         versionName = "0.4.2"
