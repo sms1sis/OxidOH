@@ -61,6 +61,14 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      # ── Android SDK ───────────────────────────────────────────────────────────
+      # compileSdk/targetSdk 37. From API 37 the SDK Manager package id is
+      # "platforms;android-37.0" (the old "android-37" id no longer exists).
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.0'
+
       # ── Rust ──────────────────────────────────────────────────────────────────
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
