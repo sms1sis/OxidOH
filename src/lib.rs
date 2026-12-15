@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, mpsc};
 
 use std::time::{Duration, Instant};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::{VecDeque, HashMap};
 use std::sync::LazyLock;
 use bytes::Bytes;
@@ -40,7 +40,6 @@ struct LogMessage {
 static QUERY_LOGS: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(|| Mutex::new(VecDeque::with_capacity(200)));
 enum NativeLog {
     Message { level: String, msg: String },
-    Shutdown,
 }
 
 // Combined log worker: one OS thread, one Tokio runtime, two channel receivers.
@@ -78,7 +77,7 @@ static LOG_WORKER: LazyLock<LogWorkerSenders> = LazyLock::new(|| {
                     // ── native log branch ────────────────────────────────────
                     entry = native_rx.recv() => {
                         match entry {
-                            Some(NativeLog::Shutdown) | None => break,
+                            None => break,
                             Some(NativeLog::Message { level, msg }) => {
                                 match level.as_str() {
                                     "ERROR" => log::error!(target: "OxidOH-Native", "{}", msg),
@@ -142,6 +141,24 @@ static GLOBAL_CACHE: LazyLock<std::sync::RwLock<Option<DnsCache>>> = LazyLock::n
 
 static LAST_LATENCY: AtomicUsize = AtomicUsize::new(0);
 
+// User-controlled switches (set from the Android UI via JNI).
+// LOG_ENABLED: record entries in the in-app "Intercept Log" (domains + status).
+// TELEMETRY_ENABLED: update the traffic counters shown on the "Telemetry" screen.
+static LOG_ENABLED: AtomicBool = AtomicBool::new(true);
+static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
+
+#[inline]
+fn stat_add(counter: &AtomicUsize, n: usize) {
+    if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+fn stat_inc(counter: &AtomicUsize) {
+    stat_add(counter, 1);
+}
+
 // In-flight deduplication: maps question-bytes → list of oneshot senders waiting
 // for the result.  The first query for a given domain fires the ODoH fetch;
 // concurrent duplicates just subscribe and share the response.
@@ -149,6 +166,9 @@ type InflightMap = Mutex<HashMap<Bytes, Vec<tokio::sync::oneshot::Sender<Result<
 static INFLIGHT: LazyLock<InflightMap> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn add_query_log(domain: String, status: String) {
+    if !LOG_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     if !cfg!(debug_assertions) && status.contains("DEBUG") {
         return;
     }
@@ -498,7 +518,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let cache = cache.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
                         tokio::spawn(async move {
-                            stats.queries_udp.fetch_add(1, Ordering::Relaxed);
+                            stat_inc(&stats.queries_udp);
                             #[cfg(debug_assertions)] native_log("DEBUG", &format!("Handling UDP query from {}", peer));
                             if let Err(e) = handle_query(Some(socket), None, client, resolver_url, target_url, proxy_url, data, peer, stats, cache, cache_ttl, exclude_suffixes).await {
                                 native_log("ERROR", &format!("UDP error: {}", e));
@@ -540,19 +560,19 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let cache = cache.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
                         tokio::spawn(async move {
-                            stats.queries_tcp.fetch_add(1, Ordering::Relaxed);
+                            stat_inc(&stats.queries_tcp);
                             let mut len_buf = [0u8; 2];
                             if stream.read_exact(&mut len_buf).await.is_ok() {
                                 let len = u16::from_be_bytes(len_buf) as usize;
                                 // Guard against zero-length or oversized messages
                                 if len == 0 || len > 65535 {
-                                    stats.malformed.fetch_add(1, Ordering::Relaxed);
+                                    stat_inc(&stats.malformed);
                                     return;
                                 }
                                 let mut data = vec![0u8; len];
                                 if stream.read_exact(&mut data).await.is_ok() {
                                     if extract_domain(&data) == "unknown" {
-                                        stats.malformed.fetch_add(1, Ordering::Relaxed);
+                                        stat_inc(&stats.malformed);
                                     }
                                     let _ = handle_query(None, Some(stream), client, resolver_url, target_url, proxy_url, Bytes::from(data), peer, stats, cache, cache_ttl, exclude_suffixes).await;
                                 }
@@ -707,7 +727,7 @@ async fn handle_query(
                 resp[0] = original_id[0];
                 resp[1] = original_id[1];
                 zero_ttls_in_response(&mut resp);
-                stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                stat_inc(&stats.cache_hits);
                 add_query_log(domain, "OK (Cache)".to_string());
                 return send_response(udp_sock, tcp_stream, Bytes::from(resp), peer).await;
             } else {
@@ -716,7 +736,7 @@ async fn handle_query(
         }
     }
 
-    stats.cache_misses.fetch_add(1, Ordering::Relaxed);
+    stat_inc(&stats.cache_misses);
 
     // ── In-flight deduplication ───────────────────────────────────────────────
     // If another task is already fetching this exact question, subscribe and
@@ -741,13 +761,13 @@ async fn handle_query(
                 resp[0] = original_id[0];
                 resp[1] = original_id[1];
                 zero_ttls_in_response(&mut resp);
-                stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                stat_inc(&stats.cache_hits);
                 stats.cache_misses.fetch_sub(1, Ordering::Relaxed); // was not a true miss
                 add_query_log(domain, "OK (Dedup)".to_string());
                 return send_response(udp_sock, tcp_stream, Bytes::from(resp), peer).await;
             }
             Ok(Err(e)) => {
-                stats.errors.fetch_add(1, Ordering::Relaxed);
+                stat_inc(&stats.errors);
                 return Err(anyhow::anyhow!("Dedup leader failed: {}", e));
             }
             Err(_) => {
@@ -756,7 +776,7 @@ async fn handle_query(
         }
     }
 
-    stats.queries_https.fetch_add(1, Ordering::Relaxed);
+    stat_inc(&stats.queries_https);
 
     let start = std::time::Instant::now();
     let mut last_err = None;
@@ -896,8 +916,8 @@ async fn handle_query(
                 
                 let latency = start.elapsed().as_millis() as usize;
                 LAST_LATENCY.store(latency, Ordering::Relaxed);
-                stats.total_latency.fetch_add(latency, Ordering::Relaxed);
-                stats.latency_count.fetch_add(1, Ordering::Relaxed);
+                stat_add(&stats.total_latency, latency);
+                stat_inc(&stats.latency_count);
                 add_query_log(domain.clone(), format!("OK ({}ms, att {})", latency, attempt));
 
                 // Cache the raw response (with real TTLs) for reuse.
@@ -969,7 +989,7 @@ async fn handle_query(
                 }
             }
         }
-        stats.errors.fetch_add(1, Ordering::Relaxed);
+        stat_inc(&stats.errors);
         let err_msg = if let Some(ref e) = last_err { e.to_string() } else { "Unknown error".to_string() };
         native_log("ERROR", &format!("Request for {} failed after 3 attempts: {}", domain, err_msg));
         
@@ -1445,8 +1465,9 @@ pub mod jni_api {
         if let Some(token) = lock.take() {
             token.cancel();
         }
-        // Signal the native log thread to drain and exit cleanly
-        let _ = LOG_WORKER.native_tx.send(NativeLog::Shutdown);
+        // NOTE: the log worker is process-lifetime (static LazyLock) and must NOT be shut
+        // down here. Shutting it down made every later proxy restart (network change,
+        // settings change, VPN off/on) drop all query logs into a closed channel.
     }
 
     #[unsafe(no_mangle)]
@@ -1465,6 +1486,24 @@ pub mod jni_api {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_sms1sis_oxidoh_ProxyService_setLogEnabled<'local>(
+        _unowned_env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+        enabled: jni::sys::jboolean,
+    ) {
+        LOG_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_sms1sis_oxidoh_ProxyService_setTelemetryEnabled<'local>(
+        _unowned_env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+        enabled: jni::sys::jboolean,
+    ) {
+        TELEMETRY_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_io_github_sms1sis_oxidoh_ProxyService_clearLogs<'local>(
         _unowned_env: jni::EnvUnowned<'local>,
         _class: JClass<'local>,
@@ -1478,6 +1517,19 @@ pub mod jni_api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_telemetry_toggle_gates_counters() {
+        let c = AtomicUsize::new(0);
+        TELEMETRY_ENABLED.store(true, Ordering::Relaxed);
+        stat_inc(&c);
+        stat_add(&c, 4);
+        assert_eq!(c.load(Ordering::Relaxed), 5);
+        TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
+        stat_inc(&c);
+        assert_eq!(c.load(Ordering::Relaxed), 5);
+        TELEMETRY_ENABLED.store(true, Ordering::Relaxed);
+    }
 
     #[test]
     fn test_extract_domain_google() {

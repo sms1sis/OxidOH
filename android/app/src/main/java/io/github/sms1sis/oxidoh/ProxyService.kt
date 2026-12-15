@@ -66,6 +66,10 @@ class ProxyService : VpnService() {
         external fun clearCache()
         @JvmStatic
         external fun clearLogs()
+        @JvmStatic
+        external fun setLogEnabled(enabled: Boolean)
+        @JvmStatic
+        external fun setTelemetryEnabled(enabled: Boolean)
 
         @JvmStatic
         fun nativeLog(level: String, tag: String, message: String) {
@@ -148,6 +152,12 @@ class ProxyService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         initLogger(this)
+        // Native switches live in process memory — re-apply the saved choice whenever
+        // the service starts (also covers boot/tile starts where no UI is open).
+        getSharedPreferences("settings", Context.MODE_PRIVATE).let { p ->
+            setLogEnabled(p.getBoolean("log_enabled", true))
+            setTelemetryEnabled(p.getBoolean("telemetry_enabled", true))
+        }
         createNotificationChannel()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         connectivityManager?.registerDefaultNetworkCallback(networkCallback)

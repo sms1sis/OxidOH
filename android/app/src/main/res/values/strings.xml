@@ -27,6 +27,10 @@
     <string name="failed_save_logs">Failed to save logs</string>
     <string name="logs_copied">Logs copied to clipboard</string>
     <string name="logs_cleared">Logs cleared</string>
+    <string name="log_capture_on">Intercept log capture on</string>
+    <string name="log_capture_off">Intercept log capture off</string>
+    <string name="telemetry_on">Telemetry counters on</string>
+    <string name="telemetry_off">Telemetry counters off</string>
     <string name="copy_logs">Copy Logs</string>
     <string name="clear_logs">Clear Logs</string>
     <string name="save_logs">Save Logs</string>

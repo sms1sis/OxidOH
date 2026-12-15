@@ -130,6 +130,17 @@ class MainActivity : ComponentActivity() {
         var latency by remember { mutableStateOf(0) }
         var logs by remember { mutableStateOf(emptyArray<String>()) }
         var stats by remember { mutableStateOf(intArrayOf(0, 0, 0)) }
+        var logEnabled by remember { mutableStateOf(prefs.getBoolean("log_enabled", true)) }
+        var telemetryEnabled by remember { mutableStateOf(prefs.getBoolean("telemetry_enabled", true)) }
+        // Push the saved choice to the native side (also persists on every change).
+        LaunchedEffect(logEnabled) {
+            ProxyService.setLogEnabled(logEnabled)
+            prefs.edit().putBoolean("log_enabled", logEnabled).apply()
+        }
+        LaunchedEffect(telemetryEnabled) {
+            ProxyService.setTelemetryEnabled(telemetryEnabled)
+            prefs.edit().putBoolean("telemetry_enabled", telemetryEnabled).apply()
+        }
         var showAppSelection by remember { mutableStateOf(false) }
         var excludedApps by remember { mutableStateOf(prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()) }
         
@@ -242,7 +253,7 @@ class MainActivity : ComponentActivity() {
                         if (BuildConfig.DEBUG) Log.d("OxidOH", "UI Latency update: $newLat ms")
                         latency = newLat
                     }
-                    stats = ProxyService.getStats()
+                    if (telemetryEnabled) stats = ProxyService.getStats()
                 }
                 // Fetch logs always — not just when running — so the viewer
                 // stays populated after the proxy stops and shows final entries.
@@ -521,8 +532,18 @@ class MainActivity : ComponentActivity() {
                             onPortChange = { pendingListenPort = it },
                             onToggle = onToggle
                         )
-                        1 -> LogScreen(logs)
-                        2 -> StatsScreen(stats)
+                        1 -> LogScreen(logs, logEnabled) {
+                            logEnabled = !logEnabled
+                            android.widget.Toast.makeText(context,
+                                context.getString(if (logEnabled) R.string.log_capture_on else R.string.log_capture_off),
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        2 -> StatsScreen(stats, telemetryEnabled) {
+                            telemetryEnabled = !telemetryEnabled
+                            android.widget.Toast.makeText(context,
+                                context.getString(if (telemetryEnabled) R.string.telemetry_on else R.string.telemetry_off),
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }

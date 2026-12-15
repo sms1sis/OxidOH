@@ -31,7 +31,7 @@ import io.github.sms1sis.oxidoh.ui.theme.*
 import kotlinx.coroutines.launch
 
 @Composable
-fun LogScreen(logs: Array<String>) {
+fun LogScreen(logs: Array<String>, captureEnabled: Boolean, onToggleCapture: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -53,19 +53,22 @@ fun LogScreen(logs: Array<String>) {
     Column(modifier = Modifier.fillMaxSize()) {
 
         // ── Header ────────────────────────────────────────────────────────────
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column {
                 Text("INTERCEPT LOG", style = MaterialTheme.typography.headlineSmall,
-                    color = primaryColor, letterSpacing = 3.sp)
-                Text("// ${logs.size} ENTRIES CAPTURED",
+                    color = primaryColor, letterSpacing = 3.sp, maxLines = 1)
+                Text(if (captureEnabled) "// ${logs.size} ENTRIES CAPTURED" else "// CAPTURE OFF - ${logs.size} ENTRIES KEPT",
                     style = MaterialTheme.typography.labelSmall,
                     color = onSurfaceVariantColor, letterSpacing = 1.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                HudIconButton(Icons.Default.PowerSettingsNew, if (captureEnabled) NeonGreen else onSurfaceVariantColor, onClick = onToggleCapture)
                 HudIconButton(Icons.Default.DeleteOutline, errorColor) {
                     ProxyService.clearLogs()
                     scope.launch { listState.scrollToItem(0) }
@@ -109,7 +112,7 @@ fun LogScreen(logs: Array<String>) {
                     Text("_", color = primaryColor.copy(0.5f),
                         style = MaterialTheme.typography.displaySmall)
                     Spacer(Modifier.height(8.dp))
-                    Text("AWAITING INTERCEPTS...", color = onSurfaceVariantColor,
+                    Text(if (captureEnabled) "AWAITING INTERCEPTS..." else "CAPTURE DISABLED", color = onSurfaceVariantColor,
                         style = MaterialTheme.typography.labelMedium, letterSpacing = 3.sp)
                 }
             } else {

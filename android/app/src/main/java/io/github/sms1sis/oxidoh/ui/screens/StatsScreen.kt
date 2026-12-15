@@ -33,7 +33,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
-fun StatsScreen(stats: IntArray) {
+fun StatsScreen(stats: IntArray, telemetryEnabled: Boolean, onToggleTelemetry: () -> Unit) {
     val context = LocalContext.current
     val udp       = stats.getOrElse(0) { 0 }
     val tcp       = stats.getOrElse(1) { 0 }
@@ -60,11 +60,27 @@ fun StatsScreen(stats: IntArray) {
         Row(modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("TELEMETRY", style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary, letterSpacing = 3.sp)
-                Text("// REAL-TIME TRAFFIC ANALYSIS",
+                Text(if (telemetryEnabled) "// REAL-TIME TRAFFIC ANALYSIS" else "// TELEMETRY OFF - COUNTERS PAUSED",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+            }
+            Row(
+                modifier = Modifier.padding(start = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+            Surface(
+                onClick = onToggleTelemetry,
+                color = (if (telemetryEnabled) NeonGreen else MaterialTheme.colorScheme.onSurfaceVariant).copy(0.08f),
+                shape = RoundedCornerShape(2.dp),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.PowerSettingsNew, null,
+                        modifier = Modifier.size(18.dp),
+                        tint = if (telemetryEnabled) NeonGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Surface(
                 onClick = {
@@ -80,6 +96,7 @@ fun StatsScreen(stats: IntArray) {
                     Icon(Icons.Default.DeleteOutline, null,
                         modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                 }
+            }
             }
         }
 
