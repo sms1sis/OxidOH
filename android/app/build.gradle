@@ -40,7 +40,13 @@ configurations.configureEach { configuration ->
 
 android {
     namespace = "io.github.sms1sis.oxidoh"
-    compileSdk = 37
+    // Compose 1.13+ requires compiling against API 37.1 or later (37.0 fails
+    // checkDebugAarMetadata). targetSdk stays at 37 - the two are independent.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.sms1sis.oxidoh"
