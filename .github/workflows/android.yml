@@ -65,4 +65,19 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          set +e
+          for attempt in 1 2 3; do
+            ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/oxidoh-gradle.log
+            gradle_status=${PIPESTATUS[0]}
+            if [ "$gradle_status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eq "429|Too Many Requests" /tmp/oxidoh-gradle.log; then
+              exit "$gradle_status"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Maven Central returned HTTP 429; retrying Gradle build in 30 seconds (attempt $((attempt + 1))/3)..."
+              sleep 30
+            fi
+          done
+          exit "$gradle_status"
