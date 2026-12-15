@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "io.github.sms1sis.oxidoh"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.github.sms1sis.oxidoh"

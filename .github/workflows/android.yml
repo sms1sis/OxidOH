@@ -61,6 +61,9 @@ jobs:
           chmod +x build_android.sh
           ./build_android.sh
 
+      - name: Install Android SDK Platform 37
+        run: sdkmanager --install "platforms;android-37"
+
       - name: Build Android app (debug)
         run: |
           cd android
