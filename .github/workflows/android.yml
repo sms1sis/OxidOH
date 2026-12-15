@@ -28,6 +28,11 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37'
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -60,9 +65,6 @@ jobs:
           export ANDROID_NDK_HOME=$ANDROID_NDK_ROOT
           chmod +x build_android.sh
           ./build_android.sh
-
-      - name: Install Android SDK Platform 37
-        run: sdkmanager --install "platforms;android-37"
 
       - name: Build Android app (debug)
         run: |
