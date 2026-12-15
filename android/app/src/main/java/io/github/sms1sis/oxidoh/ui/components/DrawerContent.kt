@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -21,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.sms1sis.oxidoh.BuildConfig
 import io.github.sms1sis.oxidoh.ProxyService
 import io.github.sms1sis.oxidoh.R
 import io.github.sms1sis.oxidoh.ui.theme.*
@@ -53,7 +56,10 @@ fun DrawerContent(
     onRequestBatteryOptimization: () -> Unit,
     onAppExclusionClick: () -> Unit,
     onAboutClick: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    // false while the drawer is closed/animating: text fields can't take focus, so the
+    // system's automatic "focus into the drawer" can't land on one and pop up the keyboard
+    textInputEnabled: Boolean = true
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -112,10 +118,10 @@ fun DrawerContent(
         if (heartbeatEnabled) {
             Spacer(Modifier.height(8.dp))
             DrawerTextField("PULSE_TARGET", heartbeatDomain, onHeartbeatDomainChange,
-                androidx.compose.ui.text.input.KeyboardType.Uri, focusManager)
+                androidx.compose.ui.text.input.KeyboardType.Uri, focusManager, textInputEnabled)
             Spacer(Modifier.height(8.dp))
             DrawerTextField("PULSE_INTERVAL_SEC", heartbeatInterval, onHeartbeatIntervalChange,
-                androidx.compose.ui.text.input.KeyboardType.Number, focusManager)
+                androidx.compose.ui.text.input.KeyboardType.Number, focusManager, textInputEnabled)
         }
 
         Spacer(Modifier.height(20.dp))
@@ -123,13 +129,13 @@ fun DrawerContent(
         // ── Advanced ──────────────────────────────────────────────────────────
         DrawerSection("ADVANCED_PARAMS")
         DrawerTextField("CACHE_TTL_SEC", cacheTtl, onCacheTtlChange,
-            androidx.compose.ui.text.input.KeyboardType.Number, focusManager)
+            androidx.compose.ui.text.input.KeyboardType.Number, focusManager, textInputEnabled)
         Spacer(Modifier.height(8.dp))
         DrawerTextField("TCP_CONN_LIMIT", tcpLimit, onTcpLimitChange,
-            androidx.compose.ui.text.input.KeyboardType.Number, focusManager)
+            androidx.compose.ui.text.input.KeyboardType.Number, focusManager, textInputEnabled)
         Spacer(Modifier.height(8.dp))
         DrawerTextField("BOOTSTRAP_REFRESH_SEC", pollInterval, onPollIntervalChange,
-            androidx.compose.ui.text.input.KeyboardType.Number, focusManager)
+            androidx.compose.ui.text.input.KeyboardType.Number, focusManager, textInputEnabled)
 
         Spacer(Modifier.height(20.dp))
 
@@ -212,7 +218,8 @@ private fun DrawerTextField(
     value: String,
     onValueChange: (String) -> Unit,
     keyboardType: androidx.compose.ui.text.input.KeyboardType,
-    focusManager: androidx.compose.ui.focus.FocusManager
+    focusManager: androidx.compose.ui.focus.FocusManager,
+    inputEnabled: Boolean
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall,
@@ -221,7 +228,12 @@ private fun DrawerTextField(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusProperties { canFocus = inputEnabled }
+                .onFocusChanged {
+                    if (BuildConfig.DEBUG) android.util.Log.d("OxidOH", "drawer field $label focused=${it.isFocused} inputEnabled=$inputEnabled")
+                },
             shape = RoundedCornerShape(2.dp),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onBackground),

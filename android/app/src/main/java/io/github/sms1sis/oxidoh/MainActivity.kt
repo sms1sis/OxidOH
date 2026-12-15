@@ -35,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -187,6 +189,26 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var showAboutDialog by remember { mutableStateOf(false) }
         val uriHandler = LocalUriHandler.current
+
+        // Something (newer Compose / Android) moves focus "into" the drawer when it opens. In touch
+        // mode clickable items aren't focusable but text fields always are, so focus lands on the
+        // first text field (CACHE_TTL_SEC) and pops the keyboard. Keep the drawer's text fields
+        // unfocusable until the drawer is fully open and settled; drop any focus/keyboard otherwise.
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        var drawerInputReady by remember { mutableStateOf(false) }
+        LaunchedEffect(drawerState.currentValue, drawerState.targetValue) {
+            val settledOpen = drawerState.currentValue == DrawerValue.Open &&
+                drawerState.targetValue == DrawerValue.Open
+            if (settledOpen) {
+                delay(300)
+                drawerInputReady = true
+            } else {
+                drawerInputReady = false
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
 
         val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
         var isIgnoringBatteryOptimizations by remember {
@@ -404,7 +426,8 @@ class MainActivity : ComponentActivity() {
                         onRequestBatteryOptimization = { requestBatteryOptimization() },
                         onAppExclusionClick = { showAppSelection = true },
                         onAboutClick = { showAboutDialog = true },
-                        onClose = { scope.launch { drawerState.close() } }
+                        onClose = { scope.launch { drawerState.close() } },
+                        textInputEnabled = drawerInputReady
                     )
                 }
             }
