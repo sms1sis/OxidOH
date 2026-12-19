@@ -12,6 +12,18 @@ A Rust implementation of an Oblivious DNS over HTTPS (ODoH) proxy for Android, f
 - **Smart Bootstrapping:** Hardcoded fallbacks for unreliable providers to ensure constant connectivity.
 - **Activity Logging:** Real-time feedback in the app's activity tab, including detailed error reporting.
 
+## Screenshots (Dark theme)
+
+<br/>
+<p align="center">
+  <img src="screenshots/ss1.png" width="150" />
+  <img src="screenshots/ss2.png" width="150" />
+  <img src="screenshots/ss3.png" width="150" />
+  <img src="screenshots/ss4.png" width="150" />
+  <img src="screenshots/ss5.png" width="150" />
+</p>
+<br/>
+
 ## Building for Android
 
 ### Prerequisites
