@@ -452,16 +452,15 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                     native_log("WARN", &format!("Failed to fetch ODoH Config (Attempt {}): {:?}. Retrying in 2s...", attempt, e));
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 } else {
-                    native_log("ERROR", &format!("Failed to fetch ODoH Config after 5 attempts: {:?}. Proxy will likely fail.", e));
+                    native_log("ERROR", &format!("Failed to fetch ODoH Config after 5 attempts: {:?}", e));
                 }
             }
         }
     }
 
-    if let Some(c) = fetched_config {
-        if let Ok(mut w) = ODOH_CONFIG.write() {
-            *w = Some(c);
-        }
+    let fetched_config = fetched_config.context("Failed to fetch initial ODoH config")?;
+    if let Ok(mut w) = ODOH_CONFIG.write() {
+        *w = Some(fetched_config);
     }
 
     // Background task to refresh ODoH config periodically (every 1 hour).
@@ -1216,6 +1215,8 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
     let config = ResolverConfig::from_parts(None, vec![], name_servers);
 
     let mut opts = ResolverOpts::default();
+    opts.timeout = Duration::from_secs(3);
+    opts.attempts = 1;
     opts.ip_strategy = if allow_ipv6 {
         LookupIpStrategy::Ipv4AndIpv6
     } else {
@@ -1233,6 +1234,8 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
         Err(e) => {
             native_log("WARN", &format!("Full dual-stack lookup failed for {}, retrying with fallback nameservers: {:?}", domain, e));
             let mut opts4 = ResolverOpts::default();
+            opts4.timeout = Duration::from_secs(3);
+            opts4.attempts = 1;
             opts4.ip_strategy = LookupIpStrategy::Ipv4Only;
             
             // Try Cloudflare AND Google as fallbacks

@@ -164,14 +164,13 @@ class MainActivity : ComponentActivity() {
         var pendingPollInterval by remember { mutableStateOf(pollInterval) }
 
                 val profiles = listOf(
-                    DnsProfile("Cloudflare via Fastly", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.edgecompute.app/proxy", "151.101.1.51,1.1.1.1"),
-                    DnsProfile("Cloudflare via Numa", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.numa.rs/relay", "178.104.229.30,1.1.1.1"),
-                    DnsProfile("Cloudflare via sh2o", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.sh2o.link/proxy", "161.22.44.208,1.1.1.1"),
-                    DnsProfile("Crypto.sx via Fastly", "https://odoh.crypto.sx/dns-query https://odoh-relay.edgecompute.app/proxy", "151.101.1.51,172.67.140.94"),
-                    DnsProfile("Cloudflare Direct", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1"),
-                    DnsProfile("Tiarap JP Direct", "https://doh.tiar.app/odoh", "174.138.29.175"),
-                    DnsProfile("Snowstorm Direct", "https://dope.snowstorm.love/dns-query", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Custom ODoH", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1")
+                    DnsProfile("Cloudflare via Fastly", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.edgecompute.app/proxy", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Cloudflare via Numa", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.numa.rs/relay", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Cloudflare via sh2o", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.sh2o.link/proxy", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Crypto.sx via Fastly", "https://odoh.crypto.sx/dns-query https://odoh-relay.edgecompute.app/proxy", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Cloudflare Direct", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Tiarap JP Direct", "https://doh.tiar.app/odoh", "1.1.1.1,8.8.8.8"),
+                    DnsProfile("Custom ODoH", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1,8.8.8.8")
                 )
 
                 var selectedProfileIndex by remember { mutableStateOf(prefs.getInt("selected_profile", 0).coerceIn(0, profiles.lastIndex)) }

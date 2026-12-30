@@ -222,6 +222,8 @@ class ProxyService : VpnService() {
             
             if (configChanged) {
                 if (BuildConfig.DEBUG) Log.d(TAG, "Dynamic config change detected. Restarting backend...")
+                proxyReady = false
+                stopHeartbeat()
                 stopProxy()
                 
                 runningPort = listenPort
@@ -237,15 +239,22 @@ class ProxyService : VpnService() {
                 
                 serviceScope.launch(Dispatchers.IO) {
                     // Wait for the previous proxy instance to fully release the port
-                    delay(1500)
+                    delay(500)
+                    if (!isProxyRunning) return@launch
                     if (BuildConfig.DEBUG) Log.d(TAG, "Re-initializing Rust proxy on 127.0.0.1:$listenPort")
                     val res = startProxy(
                         "127.0.0.1", listenPort, resolverUrl, bootstrapDns,
                         allowIpv6, cacheTtl, tcpLimit, pollInterval, useHttp3, heartbeatDomain
                     )
                     if (BuildConfig.DEBUG) Log.d(TAG, "Backend proxy re-initialized (result=$res)")
-                    if (heartbeatEnabled && isProxyRunning) {
-                        delay(1000)
+                    val bound = waitForProxyReady(listenPort, timeoutMs = 30_000)
+                    proxyReady = bound
+                    if (!bound) {
+                        Log.e(TAG, "Rust proxy did not become ready after config change")
+                    } else if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Rust proxy ready after config change")
+                    }
+                    if (bound && heartbeatEnabled && isProxyRunning) {
                         startHeartbeat(resolverUrl, heartbeatInterval)
                     }
                 }
@@ -423,6 +432,11 @@ class ProxyService : VpnService() {
                 while (isActive && isProxyRunning) {
                     val buf = packet.array()
                     val length = inputStream.read(buf)
+                    if (!proxyReady) {
+                        packet.clear()
+                        continue
+                    }
+                    val activePort = runningPort
                     if (length >= 28) {
                         val version = buf[0].toInt() and 0xF0
                         if (version == 0x40 && (buf[9].toInt() and 0xFF) == 17) { // IPv4 UDP
@@ -438,7 +452,7 @@ class ProxyService : VpnService() {
                                     dnsExecutor.execute {
                                         try {
                                             val dnsPayload = data.copyOfRange(ihl + 8, length)
-                                            val response = handleDnsQuery(dnsPayload, proxyAddr, proxyPort)
+                                            val response = handleDnsQuery(dnsPayload, proxyAddr, activePort)
                                             if (response != null) {
                                                 synchronized(outputStream) {
                                                     outputStream.write(constructIpv4Udp(data, response.data, response.length))
@@ -460,7 +474,7 @@ class ProxyService : VpnService() {
                                     dnsExecutor.execute {
                                         try {
                                             val dnsPayload = data.copyOfRange(udpOffset + 8, length)
-                                            val response = handleDnsQuery(dnsPayload, proxyAddr, proxyPort)
+                                            val response = handleDnsQuery(dnsPayload, proxyAddr, activePort)
                                             if (response != null) {
                                                 synchronized(outputStream) {
                                                     outputStream.write(constructIpv6Udp(data, response.data, response.length))
