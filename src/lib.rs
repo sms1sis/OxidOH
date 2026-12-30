@@ -17,7 +17,6 @@ use odoh_rs::{ObliviousDoHConfig, ObliviousDoHConfigs, ObliviousDoHMessage, Obli
 use std::io::Cursor;
 #[cfg(feature = "jni")]
 use jni::JavaVM;
-#[cfg(feature = "jni")]
 use hickory_resolver::proto::op::Message;
 
 pub struct Stats {
@@ -165,6 +164,55 @@ fn stat_inc(counter: &AtomicUsize) {
 type InflightMap = Mutex<HashMap<Bytes, Vec<tokio::sync::oneshot::Sender<Result<Bytes, String>>>>>; // Bytes shared via clone (cheap arc-clone)
 static INFLIGHT: LazyLock<InflightMap> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Ensures an in-flight deduplication entry is always removed and waiters are
+/// notified even if the leader task returns early on `?` or is cancelled.
+struct InflightGuard {
+    key: Bytes,
+    finished: bool,
+}
+
+impl InflightGuard {
+    fn new(key: Bytes) -> Self {
+        Self { key, finished: false }
+    }
+
+    fn resolve_ok(&mut self, resp: Bytes) {
+        self.finished = true;
+        if let Ok(mut inflight) = INFLIGHT.lock() {
+            if let Some(waiters) = inflight.remove(&self.key) {
+                for tx in waiters {
+                    let _ = tx.send(Ok(resp.clone()));
+                }
+            }
+        }
+    }
+
+    fn resolve_err(&mut self, err: &str) {
+        self.finished = true;
+        if let Ok(mut inflight) = INFLIGHT.lock() {
+            if let Some(waiters) = inflight.remove(&self.key) {
+                for tx in waiters {
+                    let _ = tx.send(Err(err.to_string()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Ok(mut inflight) = INFLIGHT.lock() {
+                if let Some(waiters) = inflight.remove(&self.key) {
+                    for tx in waiters {
+                        let _ = tx.send(Err("Leader aborted".to_string()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn add_query_log(domain: String, status: String) {
     if !LOG_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -225,10 +273,12 @@ pub struct Config {
 // lock contention issues they cause on Android.  Each shard holds entries as
 // (response_bytes, expiry_instant) keyed by the DNS question section (ID-stripped).
 const CACHE_SHARDS: usize = 16;
+const CACHE_EVICT_THRESHOLD: usize = 64;
+const CACHE_MAX_PER_SHARD: usize = 512;
 
 #[derive(Clone)]
 struct DnsCache {
-    shards: Arc<[Mutex<HashMap<Bytes, (Arc<Bytes>, Instant)>>; CACHE_SHARDS]>,
+    shards: Arc<[Mutex<HashMap<Bytes, (Bytes, Instant)>>; CACHE_SHARDS]>,
 }
 
 impl DnsCache {
@@ -239,7 +289,7 @@ impl DnsCache {
     }
 
     fn shard_index(key: &Bytes) -> usize {
-        // FNV-1a over the first 4 bytes (qtype+qname start) for fast dispatch
+        // FNV-1a over the first 8 bytes (flags + counts + qname start) for fast dispatch
         let mut h: u32 = 2166136261;
         for &b in key.iter().take(8) {
             h ^= b as u32;
@@ -248,19 +298,30 @@ impl DnsCache {
         (h as usize) & (CACHE_SHARDS - 1)
     }
 
-    fn get(&self, key: &Bytes) -> Option<(Arc<Bytes>, Instant)> {
+    fn get(&self, key: &Bytes) -> Option<(Bytes, Instant)> {
         let idx = Self::shard_index(key);
         let shard = self.shards[idx].lock().unwrap();
-        shard.get(key).map(|(b, t)| (Arc::clone(b), *t))
+        shard.get(key).map(|(b, t)| (b.clone(), *t))
     }
 
     fn insert(&self, key: Bytes, value: (Bytes, Instant)) {
         let idx = Self::shard_index(&key);
         let mut shard = self.shards[idx].lock().unwrap();
-        // Opportunistic eviction: remove expired entries in this shard
-        let now = Instant::now();
-        shard.retain(|_, (_, exp)| *exp > now);
-        shard.insert(key, (Arc::new(value.0), value.1));
+        // Evict expired entries lazily instead of scanning on every insert.
+        if shard.len() >= CACHE_EVICT_THRESHOLD && shard.len() % 32 == 0 {
+            let now = Instant::now();
+            shard.retain(|_, (_, exp)| *exp > now);
+        }
+        if shard.len() >= CACHE_MAX_PER_SHARD {
+            let now = Instant::now();
+            shard.retain(|_, (_, exp)| *exp > now);
+            if shard.len() >= CACHE_MAX_PER_SHARD {
+                if let Some(oldest_key) = shard.iter().min_by_key(|(_, (_, exp))| *exp).map(|(k, _)| k.clone()) {
+                    shard.remove(&oldest_key);
+                }
+            }
+        }
+        shard.insert(key, value);
     }
 
     fn invalidate(&self, key: &Bytes) {
@@ -355,16 +416,21 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                 tcp.set_nonblocking(true)?;
                 Ok((udp, tcp))
             }
-        }).await.context("spawn_blocking panicked")??;
+        }).await.context("spawn_blocking panicked")?;
 
-        match (UdpSocket::from_std(bind_res.0), TcpListener::from_std(bind_res.1)) {
-            (Ok(u), Ok(t)) => {
-                udp_socket = Some(Arc::new(u));
-                tcp_listener = Some(t);
-                break;
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                native_log("WARN", &format!("Failed to convert socket (attempt {}): {}", i, e));
+        match bind_res {
+            Ok((std_udp, std_tcp)) => match (UdpSocket::from_std(std_udp), TcpListener::from_std(std_tcp)) {
+                (Ok(u), Ok(t)) => {
+                    udp_socket = Some(Arc::new(u));
+                    tcp_listener = Some(t);
+                    break;
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    native_log("WARN", &format!("Failed to convert socket (attempt {}): {}", i + 1, e));
+                }
+            },
+            Err(e) => {
+                native_log("WARN", &format!("Failed to bind sockets (attempt {}): {}", i + 1, e));
             }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -388,6 +454,12 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
     }
     if let Ok(ip) = "151.101.1.51".parse::<IpAddr>() {
         dynamic_resolver.update("odoh-relay.edgecompute.app".to_string(), vec![SocketAddr::new(ip, 443)]).await;
+    }
+    if let Ok(ip) = "178.104.229.30".parse::<IpAddr>() {
+        dynamic_resolver.update("odoh-relay.numa.rs".to_string(), vec![SocketAddr::new(ip, 443)]).await;
+    }
+    if let Ok(ip) = "161.22.44.208".parse::<IpAddr>() {
+        dynamic_resolver.update("odoh-relay.sh2o.link".to_string(), vec![SocketAddr::new(ip, 443)]).await;
     }
     if let Ok(ip) = "174.138.29.175".parse::<IpAddr>() {
         dynamic_resolver.update("doh.tiarap.org".to_string(), vec![SocketAddr::new(ip, 443)]).await;
@@ -492,7 +564,16 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
     let target_url_str = Arc::new(config.odoh_target_url.clone());
     let proxy_url_str = config.odoh_proxy_url.as_ref().map(|s| Arc::new(s.clone()));
     let cache_ttl = config.cache_ttl;
-    let exclude_suffixes = config.exclude_suffixes.clone();
+    let exclude_suffixes: Arc<Vec<String>> = Arc::new(
+        config.exclude_suffixes
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    );
+    let tcp_semaphore = Arc::new(tokio::sync::Semaphore::new(config.tcp_client_limit.max(1)));
 
     let mut udp_loop = {
         let socket = udp_socket.clone();
@@ -548,10 +629,18 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
          let stats = stats.clone();
          let cache = cache.clone();
          let exclude_suffixes = exclude_suffixes.clone();
+         let tcp_semaphore = tcp_semaphore.clone();
          tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((mut stream, peer)) => {
+                        let permit = match tcp_semaphore.clone().try_acquire_owned() {
+                            Ok(p) => p,
+                            Err(_) => {
+                                native_log("WARN", "TCP client limit reached, dropping connection");
+                                continue;
+                            }
+                        };
                         let client = client.clone();
                         let resolver_url = resolver_url.clone();
                         let target_url = target_url.clone();
@@ -560,6 +649,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let cache = cache.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             stat_inc(&stats.queries_tcp);
                             let mut len_buf = [0u8; 2];
                             if stream.read_exact(&mut len_buf).await.is_ok() {
@@ -571,9 +661,6 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                                 }
                                 let mut data = vec![0u8; len];
                                 if stream.read_exact(&mut data).await.is_ok() {
-                                    if extract_domain(&data) == "unknown" {
-                                        stat_inc(&stats.malformed);
-                                    }
                                     let _ = handle_query(None, Some(stream), client, resolver_url, target_url, proxy_url, Bytes::from(data), peer, stats, cache, cache_ttl, exclude_suffixes).await;
                                 }
                             }
@@ -634,7 +721,7 @@ async fn fetch_odoh_config(client: &Client, target_url: &str) -> Result<Obliviou
 
     for url in urls {
         for attempt in 0..2 {
-            let ua = if attempt == 0 { "dnscrypt-proxy" } else { "oxidoh/0.3.0" };
+            let ua = if attempt == 0 { "dnscrypt-proxy" } else { concat!("oxidoh/", env!("CARGO_PKG_VERSION")) };
             native_log("DEBUG", &format!("Trying odohconfigs from {} (UA: {})", url, ua));
             
             let resp = client.get(&url)
@@ -676,6 +763,9 @@ async fn fetch_odoh_config(client: &Client, target_url: &str) -> Result<Obliviou
                     } else {
                         native_log("DEBUG", &format!("Path {} returned status {}", url, status));
                         last_err = anyhow::anyhow!("Path {} returned status {}", url, status);
+                        if status == reqwest::StatusCode::NOT_FOUND {
+                            break;
+                        }
                     }
                 }
                 Err(e) => {
@@ -686,6 +776,20 @@ async fn fetch_odoh_config(client: &Client, target_url: &str) -> Result<Obliviou
         }
     }
     Err(last_err)
+}
+
+fn is_excluded_domain(domain: &str, suffixes: &[String]) -> bool {
+    if suffixes.is_empty() {
+        return false;
+    }
+    suffixes.iter().any(|suffix| {
+        if domain.eq_ignore_ascii_case(suffix) {
+            return true;
+        }
+        domain.len() > suffix.len()
+            && domain.as_bytes()[domain.len() - suffix.len() - 1] == b'.'
+            && domain[domain.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    })
 }
 
 async fn handle_query(
@@ -700,32 +804,30 @@ async fn handle_query(
     stats: Arc<Stats>,
     cache: DnsCache,
     cache_ttl_default: u64,
-    exclude_suffixes: Option<String>,
+    exclude_suffixes: Arc<Vec<String>>,
 ) -> Result<()> {
     if data.len() < 12 {
+        stat_inc(&stats.malformed);
         return Err(anyhow::anyhow!("DNS message too short"));
     }
 
     let original_id = [data[0], data[1]];
     let domain = extract_domain(&data);
-    let should_cache = if let Some(ref suffixes) = exclude_suffixes {
-        !suffixes.split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .any(|suffix| domain.eq_ignore_ascii_case(suffix) || domain.ends_with(&format!(".{}", suffix)))
-    } else {
-        true
-    };
+    if domain == "unknown" {
+        stat_inc(&stats.malformed);
+    }
+    let should_cache = !is_excluded_domain(&domain, &exclude_suffixes);
 
     let cache_key = data.slice(2..);
 
     if should_cache {
         if let Some((cached_resp, expiry)) = cache.get(&cache_key) {
             if Instant::now() < expiry {
-                // Arc<Bytes> — clone is O(1), no heap allocation for cache hits
                 let mut resp = cached_resp.to_vec();
-                resp[0] = original_id[0];
-                resp[1] = original_id[1];
+                if resp.len() >= 2 {
+                    resp[0] = original_id[0];
+                    resp[1] = original_id[1];
+                }
                 zero_ttls_in_response(&mut resp);
                 stat_inc(&stats.cache_hits);
                 add_query_log(domain, "OK (Cache)".to_string());
@@ -735,8 +837,6 @@ async fn handle_query(
             }
         }
     }
-
-    stat_inc(&stats.cache_misses);
 
     // ── In-flight deduplication ───────────────────────────────────────────────
     // If another task is already fetching this exact question, subscribe and
@@ -758,11 +858,12 @@ async fn handle_query(
         match rx.unwrap().await {
             Ok(Ok(dns_resp)) => {
                 let mut resp = dns_resp.to_vec();
-                resp[0] = original_id[0];
-                resp[1] = original_id[1];
+                if resp.len() >= 2 {
+                    resp[0] = original_id[0];
+                    resp[1] = original_id[1];
+                }
                 zero_ttls_in_response(&mut resp);
                 stat_inc(&stats.cache_hits);
-                stats.cache_misses.fetch_sub(1, Ordering::Relaxed); // was not a true miss
                 add_query_log(domain, "OK (Dedup)".to_string());
                 return send_response(udp_sock, tcp_stream, Bytes::from(resp), peer).await;
             }
@@ -772,10 +873,15 @@ async fn handle_query(
             }
             Err(_) => {
                 // Leader dropped without sending — fall through to our own fetch
+                // and re-register as leader so subsequent waiters are tracked.
+                let mut inflight = INFLIGHT.lock().unwrap();
+                inflight.entry(cache_key.clone()).or_default();
             }
         }
     }
 
+    let mut inflight_guard = InflightGuard::new(cache_key.clone());
+    stat_inc(&stats.cache_misses);
     stat_inc(&stats.queries_https);
 
     let start = std::time::Instant::now();
@@ -828,7 +934,7 @@ async fn handle_query(
         let resp = client.post(&*resolver_url)
             .header("content-type", "application/oblivious-dns-message")
             .header("accept", "application/oblivious-dns-message")
-            .header("user-agent", "oxidoh/0.3.0")
+            .header("user-agent", concat!("oxidoh/", env!("CARGO_PKG_VERSION")))
             .header("proxy-connection", "keep-alive")
             .header("cache-control", "no-cache")
             .body(req_bytes.clone())
@@ -858,7 +964,7 @@ async fn handle_query(
                     retry_resp = client
                         .get(get_url)
                         .header("accept", "application/oblivious-dns-message")
-                        .header("user-agent", "oxidoh/0.3.0")
+                        .header("user-agent", concat!("oxidoh/", env!("CARGO_PKG_VERSION")))
                         .send()
                         .await;
                 } else if let Some(ref base_proxy) = proxy_url_str {
@@ -876,7 +982,7 @@ async fn handle_query(
                         .post(&fallback_url)
                         .header("content-type", "application/oblivious-dns-message")
                         .header("accept", "application/oblivious-dns-message")
-                        .header("user-agent", "oxidoh/0.3.0")
+                        .header("user-agent", concat!("oxidoh/", env!("CARGO_PKG_VERSION")))
                         .body(req_bytes.clone())
                         .send()
                         .await;
@@ -912,21 +1018,24 @@ async fn handle_query(
                 };
 
                 let dns_resp_plaintext = decrypt_response(&query_plaintext, &odoh_response, client_secret)?;
-                let dns_resp = dns_resp_plaintext.into_msg().to_vec(); 
-                
+                let dns_resp = dns_resp_plaintext.into_msg().to_vec();
+
                 let latency = start.elapsed().as_millis() as usize;
                 LAST_LATENCY.store(latency, Ordering::Relaxed);
                 stat_add(&stats.total_latency, latency);
                 stat_inc(&stats.latency_count);
                 add_query_log(domain.clone(), format!("OK ({}ms, att {})", latency, attempt));
 
+                // Share a single Bytes allocation between the cache and in-flight waiters.
+                let shared_resp = Bytes::copy_from_slice(&dns_resp);
+
                 // Cache the raw response (with real TTLs) for reuse.
                 // Negative responses (NXDOMAIN / NODATA) are also cached using
                 // the SOA minimum TTL from the authority section, preventing
                 // repeated upstream lookups for non-existent domains.
-                if should_cache && dns_resp.len() > 2 {
+                if should_cache && shared_resp.len() > 2 {
                     let mut ttl = cache_ttl_default;
-                    if let Ok(msg) = Message::from_vec(&dns_resp) {
+                    if let Ok(msg) = Message::from_vec(&shared_resp) {
                         let rcode = msg.metadata.response_code;
                         let is_negative = rcode == hickory_resolver::proto::op::ResponseCode::NXDomain
                             || (rcode == hickory_resolver::proto::op::ResponseCode::NoError
@@ -943,24 +1052,16 @@ async fn handle_query(
                                 .unwrap_or(60)
                                 .clamp(30, 300);
                         } else {
-                            ttl = msg.answers.iter().map(|a| a.ttl as u64).min().unwrap_or(cache_ttl_default as u64);
+                            ttl = msg.answers.iter().map(|a| a.ttl as u64).min().unwrap_or(cache_ttl_default);
                             ttl = ttl.clamp(10, 3600);
                         }
                     }
                     let expiry = Instant::now() + Duration::from_secs(ttl);
-                    cache.insert(cache_key.clone(), (Bytes::copy_from_slice(&dns_resp), expiry));
+                    cache.insert(cache_key.clone(), (shared_resp.clone(), expiry));
                 }
 
-                // Notify in-flight waiters — Arc so all waiters share one allocation
-                {
-                    let shared = Arc::new(Bytes::copy_from_slice(&dns_resp));
-                    let mut inflight = INFLIGHT.lock().unwrap();
-                    if let Some(waiters) = inflight.remove(&cache_key) {
-                        for tx in waiters {
-                            let _ = tx.send(Ok(Bytes::clone(&shared)));
-                        }
-                    }
-                }
+                // Notify in-flight waiters (O(1) Bytes clone)
+                inflight_guard.resolve_ok(shared_resp);
 
                 final_resp = Some(dns_resp);
                 break;
@@ -971,26 +1072,17 @@ async fn handle_query(
         }
     }
 
-    if let Some(dns_resp) = final_resp {
-        let mut resp = dns_resp.to_vec();
-        resp[0] = original_id[0];
-        resp[1] = original_id[1];
+    if let Some(mut resp) = final_resp {
+        if resp.len() >= 2 {
+            resp[0] = original_id[0];
+            resp[1] = original_id[1];
+        }
         zero_ttls_in_response(&mut resp);
         send_response(udp_sock, tcp_stream, Bytes::from(resp), peer).await
     } else {
-        // Notify waiters of failure before returning error
-        {
-            let mut inflight = INFLIGHT.lock().unwrap();
-            if let Some(waiters) = inflight.remove(&cache_key) {
-                let err_str = last_err.as_ref().map(|e| e.to_string())
-                    .unwrap_or_else(|| "Unknown error".to_string());
-                for tx in waiters {
-                    let _ = tx.send(Err(err_str.clone()));
-                }
-            }
-        }
-        stat_inc(&stats.errors);
         let err_msg = if let Some(ref e) = last_err { e.to_string() } else { "Unknown error".to_string() };
+        inflight_guard.resolve_err(&err_msg);
+        stat_inc(&stats.errors);
         native_log("ERROR", &format!("Request for {} failed after 3 attempts: {}", domain, err_msg));
         
         let err_str = if let Some(e) = last_err {
@@ -1029,8 +1121,12 @@ fn zero_ttls_in_response(resp: &mut Vec<u8>) {
             let len = resp[pos] as usize;
             if len == 0 { pos += 1; break; }
             if (len & 0xC0) == 0xC0 { pos += 2; break; } // pointer
-            pos += len + 1;
+            pos = match pos.checked_add(len + 1) {
+                Some(next) if next <= resp.len() => next,
+                _ => return,
+            };
         }
+        if pos + 4 > resp.len() { return; }
         pos += 4; // qtype + qclass
     }
     // Zero TTL in each RR
@@ -1041,7 +1137,10 @@ fn zero_ttls_in_response(resp: &mut Vec<u8>) {
             let len = resp[pos] as usize;
             if len == 0 { pos += 1; break; }
             if (len & 0xC0) == 0xC0 { pos += 2; break; }
-            pos += len + 1;
+            pos = match pos.checked_add(len + 1) {
+                Some(next) if next <= resp.len() => next,
+                _ => return,
+            };
         }
         if pos + 10 > resp.len() { break; }
         pos += 4; // type + class
@@ -1049,7 +1148,10 @@ fn zero_ttls_in_response(resp: &mut Vec<u8>) {
         resp[pos] = 0; resp[pos+1] = 0; resp[pos+2] = 0; resp[pos+3] = 0;
         pos += 4;
         let rdlen = u16::from_be_bytes([resp[pos], resp[pos+1]]) as usize;
-        pos += 2 + rdlen;
+        pos = match pos.checked_add(2 + rdlen) {
+            Some(next) => next,
+            None => return,
+        };
     }
 }
 
@@ -1121,15 +1223,22 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
 
     let servers: Vec<IpAddr> = bootstrap_dns
         .split(',')
-        .map(|s| {
+        .filter_map(|s| {
             let s = s.trim();
+            if s.is_empty() {
+                return None;
+            }
             if let Ok(ip) = s.parse::<IpAddr>() {
-                ip
+                Some(ip)
             } else {
-                s.parse::<SocketAddr>().expect("Invalid bootstrap address").ip()
+                s.parse::<SocketAddr>().ok().map(|sa| sa.ip())
             }
         })
         .collect();
+
+    if servers.is_empty() {
+        return Err(anyhow::anyhow!("No valid bootstrap DNS addresses in '{}'", bootstrap_dns));
+    }
 
     let name_servers = servers.into_iter().map(NameServerConfig::udp_and_tcp).collect();
     let config = ResolverConfig::from_parts(None, vec![], name_servers);
@@ -1182,12 +1291,12 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
 
 fn create_client(config: &Config, resolver: Arc<DynamicResolver>) -> Result<Client> {
     let mut builder = Client::builder()
-        .user_agent("OxidOH/0.3.0")
+        .user_agent(concat!("OxidOH/", env!("CARGO_PKG_VERSION")))
         .dns_resolver(resolver)
         .use_rustls_tls()
         .http2_adaptive_window(true)
         .tcp_keepalive(Some(Duration::from_secs(60)))
-        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_idle_timeout(Duration::from_secs(config.max_idle_time.max(10)))
         .pool_max_idle_per_host(16)
         .connect_timeout(Duration::from_secs(15));
 
@@ -1337,7 +1446,9 @@ pub mod jni_api {
         let cloned_token = token.clone();
         {
             let mut lock = CANCELLATION_TOKEN.lock().unwrap();
-            *lock = Some(token);
+            if let Some(prev) = lock.replace(token) {
+                prev.cancel();
+            }
         }
         
         let stats = Arc::new(Stats::new());
@@ -1573,5 +1684,21 @@ mod tests {
         let urls = extract_urls(input);
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0], "https://one.com/dns");
+    }
+
+    #[test]
+    fn test_is_excluded_domain() {
+        let suffixes = vec!["local".to_string(), "example.com".to_string()];
+        assert!(is_excluded_domain("local", &suffixes));
+        assert!(is_excluded_domain("printer.local", &suffixes));
+        assert!(is_excluded_domain("SUB.EXAMPLE.COM", &suffixes));
+        assert!(!is_excluded_domain("notexample.com", &suffixes));
+        assert!(!is_excluded_domain("google.com", &suffixes));
+    }
+
+    #[test]
+    fn test_zero_ttls_truncated_does_not_panic() {
+        let mut truncated = vec![0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x05];
+        zero_ttls_in_response(&mut truncated);
     }
 }

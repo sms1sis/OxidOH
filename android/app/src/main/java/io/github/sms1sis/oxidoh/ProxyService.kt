@@ -38,6 +38,7 @@ class ProxyService : VpnService() {
     private var runningPort: Int = 0
     private var runningUrl: String = ""
     private var runningBootstrap: String = ""
+    private var runningAllowIpv6: Boolean = false
     private var runningCacheTtl: Long = 0
     private var runningTcpLimit: Int = 0
     private var runningPollInterval: Long = 0
@@ -133,7 +134,7 @@ class ProxyService : VpnService() {
                 delay(500)
                 startProxy(
                     "127.0.0.1", runningPort, runningUrl, runningBootstrap,
-                    runningCacheTtl > 0, runningCacheTtl, runningTcpLimit,
+                    runningAllowIpv6, runningCacheTtl, runningTcpLimit,
                     runningPollInterval, runningHttp3, runningHeartbeatDomain
                 )
                 val bound = waitForProxyReady(runningPort, timeoutMs = 30_000)
@@ -189,9 +190,12 @@ class ProxyService : VpnService() {
         val cacheTtl = intent?.getLongExtra("cacheTtl", -1L).takeIf { it != null && it != -1L }
             ?: prefs.getString("cache_ttl", "300")?.toLongOrNull() ?: 300L
 
-        val tcpLimit = intent?.getIntExtra("tcpLimit", 20) ?: 20
-        val pollInterval = intent?.getLongExtra("pollInterval", 120L) ?: 120L
-        val useHttp3 = intent?.getBooleanExtra("useHttp3", false) ?: false
+        val tcpLimit = intent?.getIntExtra("tcpLimit", -1).takeIf { it != null && it != -1 }
+            ?: prefs.getString("tcp_limit", "20")?.toIntOrNull() ?: 20
+        val pollInterval = intent?.getLongExtra("pollInterval", -1L).takeIf { it != null && it != -1L }
+            ?: prefs.getString("poll_interval", "120")?.toLongOrNull() ?: 120L
+        val useHttp3 = intent?.getBooleanExtra("useHttp3", prefs.getBoolean("use_http3", false))
+            ?: prefs.getBoolean("use_http3", false)
         
         val heartbeatEnabled = intent?.getBooleanExtra("heartbeatEnabled", prefs.getBoolean("heartbeat_enabled", true)) 
             ?: prefs.getBoolean("heartbeat_enabled", true)
@@ -208,7 +212,8 @@ class ProxyService : VpnService() {
 
         if (vpnInterface != null) {
             val configChanged = runningPort != listenPort || runningUrl != resolverUrl || 
-                               runningBootstrap != bootstrapDns || runningCacheTtl != cacheTtl ||
+                               runningBootstrap != bootstrapDns || runningAllowIpv6 != allowIpv6 ||
+                               runningCacheTtl != cacheTtl ||
                                runningTcpLimit != tcpLimit || runningPollInterval != pollInterval ||
                                runningHttp3 != useHttp3 || runningHeartbeatDomain != heartbeatDomain ||
                                runningExcludedApps != excludedApps
@@ -220,6 +225,7 @@ class ProxyService : VpnService() {
                 runningPort = listenPort
                 runningUrl = resolverUrl
                 runningBootstrap = bootstrapDns
+                runningAllowIpv6 = allowIpv6
                 runningCacheTtl = cacheTtl
                 runningTcpLimit = tcpLimit
                 runningPollInterval = pollInterval
@@ -256,6 +262,7 @@ class ProxyService : VpnService() {
         runningPort = listenPort
         runningUrl = resolverUrl
         runningBootstrap = bootstrapDns
+        runningAllowIpv6 = allowIpv6
         runningCacheTtl = cacheTtl
         runningTcpLimit = tcpLimit
         runningPollInterval = pollInterval
@@ -426,41 +433,42 @@ class ProxyService : VpnService() {
         try {
             withContext(Dispatchers.IO) {
                 while (isActive && isProxyRunning) {
-                    val length = inputStream.read(packet.array())
-                    if (length > 0) {
-                        val data = packet.array().copyOf(length)
-                        val version = (data[0].toInt() and 0xF0)
-                        
-                        if (version == 0x40 && (data[9].toInt() and 0xFF) == 17) { // IPv4 UDP
-                            val ihl = (data[0].toInt() and 0x0F) * 4
-                            val dPort = ((data[ihl + 2].toInt() and 0xFF) shl 8) or (data[ihl + 3].toInt() and 0xFF)
-                            
-                            // Compare dest IP bytes directly (10.0.0.2 = 0x0A,0x00,0x00,0x02)
-                        // Avoids InetAddress allocation + string comparison on every packet
-                        val dstIsDns = dPort == 53 ||
-                            (data[16] == 10.toByte() && data[17] == 0.toByte() &&
-                             data[18] == 0.toByte() && data[19] == 2.toByte())
-                        if (dstIsDns) {
-                                dnsExecutor.execute {
-                                    try {
-                                        val dnsPayload = data.copyOfRange(ihl + 8, length)
-                                        val response = handleDnsQuery(dnsPayload, proxyAddr, proxyPort)
-                                        if (response != null) {
-                                            synchronized(outputStream) {
-                                                outputStream.write(constructIpv4Udp(data, response.data, response.length))
+                    val buf = packet.array()
+                    val length = inputStream.read(buf)
+                    if (length >= 28) {
+                        val version = buf[0].toInt() and 0xF0
+                        if (version == 0x40 && (buf[9].toInt() and 0xFF) == 17) { // IPv4 UDP
+                            val ihl = (buf[0].toInt() and 0x0F) * 4
+                            if (length >= ihl + 8) {
+                                val dPort = ((buf[ihl + 2].toInt() and 0xFF) shl 8) or (buf[ihl + 3].toInt() and 0xFF)
+                                // Compare dest IP bytes directly (10.0.0.2 = 0x0A,0x00,0x00,0x02)
+                                val dstIsDns = dPort == 53 ||
+                                    (buf[16] == 10.toByte() && buf[17] == 0.toByte() &&
+                                     buf[18] == 0.toByte() && buf[19] == 2.toByte())
+                                if (dstIsDns) {
+                                    val data = buf.copyOf(length)
+                                    dnsExecutor.execute {
+                                        try {
+                                            val dnsPayload = data.copyOfRange(ihl + 8, length)
+                                            val response = handleDnsQuery(dnsPayload, proxyAddr, proxyPort)
+                                            if (response != null) {
+                                                synchronized(outputStream) {
+                                                    outputStream.write(constructIpv4Udp(data, response.data, response.length))
+                                                }
                                             }
+                                        } catch (e: Exception) {
+                                            Log.e(TAG, "Parallel IPv4 DNS error", e)
                                         }
-                                    } catch (e: Exception) {
-                                        Log.e(TAG, "Parallel IPv4 DNS error", e)
                                     }
                                 }
                             }
                         } else if (version == 0x60) { // IPv6
                             // Walk extension headers to find actual UDP payload offset
-                            val udpOffset = findIpv6UdpOffset(data, length)
-                            if (udpOffset > 0) {
-                                val dPort = ((data[udpOffset].toInt() and 0xFF) shl 8) or (data[udpOffset + 1].toInt() and 0xFF)
+                            val udpOffset = findIpv6UdpOffset(buf, length)
+                            if (udpOffset > 0 && length >= udpOffset + 8) {
+                                val dPort = ((buf[udpOffset + 2].toInt() and 0xFF) shl 8) or (buf[udpOffset + 3].toInt() and 0xFF)
                                 if (dPort == 53) {
+                                    val data = buf.copyOf(length)
                                     dnsExecutor.execute {
                                         try {
                                             val dnsPayload = data.copyOfRange(udpOffset + 8, length)
@@ -477,9 +485,8 @@ class ProxyService : VpnService() {
                                 }
                             }
                         }
-                        packet.clear()
                     }
-                    yield() 
+                    packet.clear()
                 }
             }
         } catch (e: Exception) {
@@ -547,7 +554,7 @@ class ProxyService : VpnService() {
             } else {
                 if (offset + 2 > length) return -1
                 nextHeader = data[offset].toInt() and 0xFF
-                val extLen = (data[offset + 1].toInt() and 0xFF + 1) * 8
+                val extLen = ((data[offset + 1].toInt() and 0xFF) + 1) * 8
                 offset += extLen
             }
         }

@@ -167,14 +167,16 @@ class MainActivity : ComponentActivity() {
                     DnsProfile("Cloudflare via Fastly", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.edgecompute.app/proxy", "151.101.1.51,1.1.1.1"),
                     DnsProfile("Cloudflare via Equinix", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.equinix.com/proxy", "139.178.64.1,1.1.1.1"),
                     DnsProfile("Cloudflare via SURF", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.surf.nl/proxy", "145.100.185.128,1.1.1.1"),
+                    DnsProfile("Cloudflare via Numa", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.numa.rs/relay", "178.104.229.30,1.1.1.1"),
+                    DnsProfile("Cloudflare via sh2o", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.sh2o.link/proxy", "161.22.44.208,1.1.1.1"),
                     DnsProfile("Crypto.sx via Fastly", "https://odoh.crypto.sx/dns-query https://odoh-relay.edgecompute.app/proxy", "151.101.1.51,172.67.140.94"),
                     DnsProfile("Cloudflare Direct", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1"),
                     DnsProfile("Tiarap JP Direct", "https://doh.tiar.app/odoh", "174.138.29.175"),
                     DnsProfile("Snowstorm Direct", "https://dope.snowstorm.love/dns-query", "1.1.1.1,8.8.8.8"),
                     DnsProfile("Custom ODoH", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1")
                 )
-        
-                var selectedProfileIndex by remember { mutableStateOf(prefs.getInt("selected_profile", 0)) }
+
+                var selectedProfileIndex by remember { mutableStateOf(prefs.getInt("selected_profile", 0).coerceIn(0, profiles.lastIndex)) }
                 // Active settings (Source of truth for Service/Prefs)
         var resolverUrl by remember { mutableStateOf(prefs.getString("resolver_url", profiles[selectedProfileIndex].url) ?: profiles[selectedProfileIndex].url) }
         var bootstrapDns by remember { mutableStateOf(prefs.getString("bootstrap_dns", profiles[selectedProfileIndex].bootstrap) ?: profiles[selectedProfileIndex].bootstrap) }
@@ -284,8 +286,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Debounce effect for all settings
-        LaunchedEffect(pendingHeartbeatDomain, pendingHeartbeatInterval, pendingResolverUrl, pendingBootstrapDns, pendingListenPort, allowIpv6, pendingCacheTtl, pendingTcpLimit, pendingPollInterval, useHttp3, excludedApps) {
+        // Debounce effect for text-input settings
+        LaunchedEffect(pendingHeartbeatDomain, pendingHeartbeatInterval, pendingResolverUrl, pendingBootstrapDns, pendingListenPort, pendingCacheTtl, pendingTcpLimit, pendingPollInterval) {
             delay(1500) // Wait for 1.5s after user stops typing
             
             var changed = false
