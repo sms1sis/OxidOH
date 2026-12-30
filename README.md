@@ -4,13 +4,14 @@ A Rust implementation of an Oblivious DNS over HTTPS (ODoH) proxy for Android, f
 
 ## Features
 
-- **Rust-Powered Proxy:** High-performance ODoH backend for enhanced privacy.
-- **Robust Config Fetching:** Implements RFC 9230 with multi-path fallbacks, automatic retries (5 attempts), and rotated User-Agents (oxidoh/0.3.0).
-- **Verified Service Providers:** Curated list of high-reliability ODoH targets and relays (Cloudflare, Crypto.sx, dnscry.pt, Tiarap).
-- **Dynamic Service Switching:** Optimized background service for seamless switching between providers.
-- **Hexagonal Branding:** Custom hexagonal launcher and notification icons for a modern look.
-- **Smart Bootstrapping:** Hardcoded fallbacks for unreliable providers to ensure constant connectivity.
-- **Activity Logging:** Real-time feedback in the app's activity tab, including detailed error reporting.
+- **Rust-Powered Proxy:** High-performance ODoH backend (`tokio`, `reqwest`, `odoh-rs`) with sharded DNS caching and in-flight query deduplication.
+- **Mix-and-Match Target × Relay Selector:** Independently choose any ODoH target resolver and any relay proxy (or Direct / Custom) from the dashboard.
+- **Strict TLS Verification:** Full certificate verification via `rustls` and `rustls-platform-verifier` for both target config fetches and relays.
+- **Robust Config Fetching:** Implements RFC 9230 with multi-path fallbacks, automatic retries (5 attempts), and dynamic User-Agent (`oxidoh/0.6.0`).
+- **Dynamic Service Switching:** Gated restarts with `isProxyReady()` / `hasProxyFailed()` JNI readiness checks and automatic heartbeat pause/resume.
+- **Smart Bootstrapping:** Resolves via configurable DNS servers (`1.1.1.1,8.8.8.8` default, 3 s timeout) with Cloudflare/Google fallback and last-resort hardcoded IPs.
+- **Activity Logging & Telemetry:** Real-time query intercept log, cache hit rate, latency tracking, and user toggles for logging and telemetry.
+- **Hexagonal Branding:** Custom hexagonal launcher and notification icons.
 
 ## Screenshots (Dark theme)
 
@@ -46,39 +47,41 @@ A Rust implementation of an Oblivious DNS over HTTPS (ODoH) proxy for Android, f
 
 ## Usage
 
-Select from verified high-reliability profiles:
-- **Cloudflare via Fastly:** Global relaying via Fastly's edge compute (Default).
-- **Cloudflare via Numa:** Relayed through Numa (`odoh-relay.numa.rs/relay`).
-- **Cloudflare via sh2o:** Relayed through sh2o (`odoh-relay.sh2o.link/proxy`).
-- **Crypto.sx via Fastly:** Community-maintained privacy target with Fastly relaying.
-- **dnscry.pt (Dhaka / Mumbai / Singapore / Frankfurt):** Regional ODoH targets paired with Fastly or Numa relays.
-- **Cloudflare Direct:** Direct connection to Cloudflare (Fastest, no relay).
-- **Tiarap.org / Tiarap JP / dnscry.pt Dhaka Direct:** Independent high-privacy targets for direct connection.
+Pick any **Target Resolver** and any **Relay Proxy** independently on the dashboard (default: **Cloudflare** + **Fastly**):
 
-The app automatically handles ODoH configuration fetching, performs on-demand refreshes if keys expire (401 errors), and maintains a heartbeat to ensure the proxy is always active.
+### Verified ODoH Targets (`// TARGET_RESOLVER`)
+| Target | Endpoint | Region |
+| :--- | :--- | :--- |
+| **Cloudflare** | `https://odoh.cloudflare-dns.com/dns-query` | Global (Anycast) |
+| **Crypto.sx** | `https://odoh.crypto.sx/dns-query` | Global |
+| **Tiarap.org** | `https://doh.tiarap.org/odoh` | Global / Asia |
+| **Tiarap JP** | `https://doh.tiar.app/odoh` | Japan |
+| **dnscry.pt Dhaka** | `https://dac01.dnscry.pt/dns-query` | Dhaka, BD |
+| **dnscry.pt Mumbai** | `https://bom02.dnscry.pt/dns-query` | Mumbai, IN |
+| **dnscry.pt Singapore** | `https://sin03.dnscry.pt/dns-query` | Singapore |
+| **dnscry.pt Hong Kong** | `https://hkg01.dnscry.pt/dns-query` | Hong Kong |
+| **dnscry.pt Frankfurt** | `https://fra01.dnscry.pt/dns-query` | Frankfurt, DE |
+| **dnscry.pt Amsterdam** | `https://ams01.dnscry.pt/dns-query` | Amsterdam, NL |
+| **dnscry.pt London** | `https://lon01.dnscry.pt/dns-query` | London, UK |
+| **dnscry.pt Zurich** | `https://zrh01.dnscry.pt/dns-query` | Zurich, CH |
+| **dnscry.pt New York** | `https://nyc01.dnscry.pt/dns-query` | New York, US |
+| **Custom Target** | User-defined | — |
 
-## ODoH Profiles & Privacy
+### Verified ODoH Relays (`// RELAY_PROXY`)
+| Relay | Endpoint | Mode |
+| :--- | :--- | :--- |
+| **None (Direct)** | *(direct to target)* | `DIRECT` (resolver sees your IP) |
+| **Fastly** | `https://odoh-relay.edgecompute.app/proxy` | `OBLIVIOUS` (Default) |
+| **Numa** | `https://odoh-relay.numa.rs/relay` | `OBLIVIOUS` |
+| **sh2o** | `https://odoh-relay.sh2o.link/proxy` | `OBLIVIOUS` |
+| **Custom Relay** | User-defined | `OBLIVIOUS` |
 
-The application offers several connection profiles. Selecting a **Relayed** profile is required for "True ODoH" privacy (hiding your IP from the resolver).
+The app automatically fetches and refreshes ODoH configurations (including on-demand refresh on HTTP `401`), enforces `tcp_client_limit` with a semaphore, caches positive and negative (RFC 2308) responses in a 16-shard cache, deduplicates concurrent in-flight lookups, and maintains an HTTPS heartbeat.
 
-| Profile | Type | Privacy Level | Use Case |
-| :--- | :--- | :--- | :--- |
-| **Cloudflare via Fastly** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Fastly's global edge network. |
-| **Cloudflare via Numa** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Numa's ODoH relay (`odoh-relay.numa.rs/relay`). |
-| **Cloudflare via sh2o** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using sh2o's ODoH relay (`odoh-relay.sh2o.link/proxy`). |
-| **Crypto.sx via Fastly** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Crypto.sx using Fastly's global edge network. |
-| **dnscry.pt Dhaka via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Dhaka resolver (`dac01.dnscry.pt`) relayed through Fastly. |
-| **dnscry.pt Mumbai via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Mumbai resolver (`bom02.dnscry.pt`) relayed through Fastly. |
-| **dnscry.pt Singapore via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Singapore resolver (`sin03.dnscry.pt`) relayed through Fastly. |
-| **dnscry.pt Frankfurt via Numa** | **Relayed** | **Maximum (Oblivious)** | Regional Frankfurt resolver (`fra01.dnscry.pt`) relayed through Numa. |
-| **Cloudflare Direct** | Direct | High (Encryption) | Direct connection to Cloudflare (Resolver sees your IP). |
-| **Tiarap.org Direct** | Direct | High (Encryption) | Direct connection to Tiarap (`doh.tiarap.org/odoh`). |
-| **Tiarap JP Direct** | Direct | High (Encryption) | Direct connection to Tiarap's Japan-based privacy resolver. |
-| **dnscry.pt Dhaka Direct** | Direct | High (Encryption) | Direct connection to dnscry.pt's Dhaka node (`dac01.dnscry.pt`). |
-| **Custom ODoH** | Direct/Relay | High (Encryption) | Manually configure a custom ODoH target and optional relay. |
+*(All listed targets and relays were verified compatible with `odoh-rs` using RFC 9230 X25519 / HKDF-SHA256 / AES-128-GCM. Legacy Equinix/SURF relays and Snowstorm were removed due to NXDOMAIN / unsupported KEM.)*
 
 ### The 6 Requirements for "Real" ODoH
-This app is designed to fulfill all requirements for true Oblivious DNS-over-HTTPS in Relayed mode:
+This app is designed to fulfill all requirements for true Oblivious DNS-over-HTTPS in Relayed (`OBLIVIOUS`) mode:
 1. **No direct contact** between your device and the DNS resolver.
 2. **Proxy-First routing** where queries are sent to a relay.
 3. **Zero-Knowledge Proxy:** The relay cannot see which websites you are visiting.
@@ -88,9 +91,9 @@ This app is designed to fulfill all requirements for true Oblivious DNS-over-HTT
 
 ## Technical Details
 
-- **Backend:** Built with `tokio`, `reqwest`, and `odoh-rs`.
-- **Networking:** Uses `SO_REUSEADDR/PORT` for stable restarts and custom JNI logging for real-time diagnostics.
-- **Frontend:** Modern Jetpack Compose UI with real-time latency and query logging.
+- **Backend:** Built with `tokio`, `reqwest`, `hickory-resolver`, `rustls` (`aws-lc-rs`), `rustls-platform-verifier`, and `odoh-rs`.
+- **Networking:** Uses `std::net` non-blocking sockets for Android SELinux compatibility, single-stream `android_logger` diagnostics (`adb logcat --pid=$(adb shell pidof -s io.github.sms1sis.oxidoh) -s OxidOH`), and JNI lifecycle flags (`isProxyReady` / `hasProxyFailed`).
+- **Frontend:** Modern Jetpack Compose Material 3 UI with dual Target × Relay selectors, real-time latency, intercept logs, and telemetry.
 
 ## Contributing
 
