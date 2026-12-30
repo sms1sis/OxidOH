@@ -46,7 +46,7 @@ import androidx.core.content.ContextCompat
 import io.github.sms1sis.oxidoh.ui.components.AboutDialog
 import io.github.sms1sis.oxidoh.ui.components.DrawerContent
 import io.github.sms1sis.oxidoh.ui.screens.DashboardScreen
-import io.github.sms1sis.oxidoh.ui.screens.DnsProfile
+import io.github.sms1sis.oxidoh.ui.screens.ODoHEndpoint
 import io.github.sms1sis.oxidoh.ui.screens.LogScreen
 import io.github.sms1sis.oxidoh.ui.screens.StatsScreen
 import io.github.sms1sis.oxidoh.ui.screens.AppSelectionScreen
@@ -163,20 +163,41 @@ class MainActivity : ComponentActivity() {
         var pendingTcpLimit by remember { mutableStateOf(tcpLimit) }
         var pendingPollInterval by remember { mutableStateOf(pollInterval) }
 
-                val profiles = listOf(
-                    DnsProfile("Cloudflare via Fastly", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.edgecompute.app/proxy", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Cloudflare via Numa", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.numa.rs/relay", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Cloudflare via sh2o", "https://odoh.cloudflare-dns.com/dns-query https://odoh-relay.sh2o.link/proxy", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Crypto.sx via Fastly", "https://odoh.crypto.sx/dns-query https://odoh-relay.edgecompute.app/proxy", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Cloudflare Direct", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Tiarap JP Direct", "https://doh.tiar.app/odoh", "1.1.1.1,8.8.8.8"),
-                    DnsProfile("Custom ODoH", "https://odoh.cloudflare-dns.com/dns-query", "1.1.1.1,8.8.8.8")
+                val defaultBootstrap = "1.1.1.1,8.8.8.8"
+                val targets = listOf(
+                    ODoHEndpoint("Cloudflare", "https://odoh.cloudflare-dns.com/dns-query"),
+                    ODoHEndpoint("Crypto.sx", "https://odoh.crypto.sx/dns-query"),
+                    ODoHEndpoint("Tiarap.org", "https://doh.tiarap.org/odoh"),
+                    ODoHEndpoint("Tiarap JP", "https://doh.tiar.app/odoh"),
+                    ODoHEndpoint("dnscry.pt Dhaka", "https://dac01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Mumbai", "https://bom02.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Singapore", "https://sin03.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Hong Kong", "https://hkg01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Frankfurt", "https://fra01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Amsterdam", "https://ams01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt London", "https://lon01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt Zurich", "https://zrh01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("dnscry.pt New York", "https://nyc01.dnscry.pt/dns-query"),
+                    ODoHEndpoint("Custom Target", "")
+                )
+                val relays = listOf(
+                    ODoHEndpoint("None (Direct)", ""),
+                    ODoHEndpoint("Fastly (edgecompute.app)", "https://odoh-relay.edgecompute.app/proxy"),
+                    ODoHEndpoint("Numa (numa.rs)", "https://odoh-relay.numa.rs/relay"),
+                    ODoHEndpoint("sh2o (sh2o.link)", "https://odoh-relay.sh2o.link/proxy"),
+                    ODoHEndpoint("Custom Relay", "")
                 )
 
-                var selectedProfileIndex by remember { mutableStateOf(prefs.getInt("selected_profile", 0).coerceIn(0, profiles.lastIndex)) }
+                fun composeEndpoint(targetUrl: String, relayUrl: String): String =
+                    if (relayUrl.isBlank()) targetUrl.trim() else "${targetUrl.trim()} ${relayUrl.trim()}"
+
+                var selectedTargetIndex by remember { mutableStateOf(prefs.getInt("selected_target", 0).coerceIn(0, targets.lastIndex)) }
+                var selectedRelayIndex by remember { mutableStateOf(prefs.getInt("selected_relay", 1).coerceIn(0, relays.lastIndex)) }
+                val defaultUrl = composeEndpoint(targets[selectedTargetIndex].url, relays[selectedRelayIndex].url)
+                    .ifBlank { composeEndpoint(targets[0].url, relays[1].url) }
                 // Active settings (Source of truth for Service/Prefs)
-        var resolverUrl by remember { mutableStateOf(prefs.getString("resolver_url", profiles[selectedProfileIndex].url) ?: profiles[selectedProfileIndex].url) }
-        var bootstrapDns by remember { mutableStateOf(prefs.getString("bootstrap_dns", profiles[selectedProfileIndex].bootstrap) ?: profiles[selectedProfileIndex].bootstrap) }
+        var resolverUrl by remember { mutableStateOf(prefs.getString("resolver_url", defaultUrl) ?: defaultUrl) }
+        var bootstrapDns by remember { mutableStateOf(prefs.getString("bootstrap_dns", defaultBootstrap) ?: defaultBootstrap) }
         var listenPort by remember { mutableStateOf(prefs.getString("listen_port", "5053") ?: "5053") }
 
         // UI State (Pending user input)
@@ -316,7 +337,8 @@ class MainActivity : ComponentActivity() {
                     .putString("tcp_limit", finalTcpLimit)
                     .putString("poll_interval", finalPollInterval)
                     .putBoolean("use_http3", useHttp3)
-                    .putInt("selected_profile", selectedProfileIndex)
+                    .putInt("selected_target", selectedTargetIndex)
+                    .putInt("selected_relay", selectedRelayIndex)
                     .apply()
                 
                 if (isRunning) {
@@ -539,14 +561,24 @@ class MainActivity : ComponentActivity() {
                             resolverUrl = pendingResolverUrl,
                             bootstrapDns = pendingBootstrapDns,
                             listenPort = pendingListenPort,
-                            profiles = profiles,
-                            selectedProfileIndex = selectedProfileIndex,
-                            onProfileSelect = { index ->
-                                selectedProfileIndex = index
-                                if (index < profiles.size - 1) {
-                                    val profile = profiles[index]
-                                    pendingResolverUrl = profile.url
-                                    pendingBootstrapDns = profile.bootstrap
+                            targets = targets,
+                            selectedTargetIndex = selectedTargetIndex,
+                            onTargetSelect = { index ->
+                                selectedTargetIndex = index
+                                prefs.edit().putInt("selected_target", index).apply()
+                                if (index < targets.lastIndex && selectedRelayIndex < relays.lastIndex) {
+                                    pendingResolverUrl = composeEndpoint(targets[index].url, relays[selectedRelayIndex].url)
+                                    pendingBootstrapDns = defaultBootstrap
+                                }
+                            },
+                            relays = relays,
+                            selectedRelayIndex = selectedRelayIndex,
+                            onRelaySelect = { index ->
+                                selectedRelayIndex = index
+                                prefs.edit().putInt("selected_relay", index).apply()
+                                if (selectedTargetIndex < targets.lastIndex && index < relays.lastIndex) {
+                                    pendingResolverUrl = composeEndpoint(targets[selectedTargetIndex].url, relays[index].url)
+                                    pendingBootstrapDns = defaultBootstrap
                                 }
                             },
                             onUrlChange = { pendingResolverUrl = it },

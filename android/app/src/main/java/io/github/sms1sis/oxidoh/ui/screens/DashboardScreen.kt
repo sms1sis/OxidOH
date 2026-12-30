@@ -27,7 +27,7 @@ import io.github.sms1sis.oxidoh.R
 import io.github.sms1sis.oxidoh.ui.components.StatusHero
 import io.github.sms1sis.oxidoh.ui.theme.*
 
-data class DnsProfile(val name: String, val url: String, val bootstrap: String)
+data class ODoHEndpoint(val name: String, val url: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,9 +37,12 @@ fun DashboardScreen(
     resolverUrl: String,
     bootstrapDns: String,
     listenPort: String,
-    profiles: List<DnsProfile>,
-    selectedProfileIndex: Int,
-    onProfileSelect: (Int) -> Unit,
+    targets: List<ODoHEndpoint>,
+    selectedTargetIndex: Int,
+    onTargetSelect: (Int) -> Unit,
+    relays: List<ODoHEndpoint>,
+    selectedRelayIndex: Int,
+    onRelaySelect: (Int) -> Unit,
     onUrlChange: (String) -> Unit,
     onBootstrapChange: (String) -> Unit,
     onPortChange: (String) -> Unit,
@@ -107,50 +110,27 @@ fun DashboardScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
-                // Profile selector
-                var expanded by remember { mutableStateOf(false) }
-                Column {
-                    Text("// RESOLVER PROFILE", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 2.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Box(modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(2.dp))
-                    ) {
-                        Surface(
-                            onClick = { expanded = true },
-                            color = Color.Transparent,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text("> ${profiles[selectedProfileIndex].name}",
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                Icon(Icons.Default.KeyboardArrowDown, null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        DropdownMenu(expanded = expanded,
-                            onDismissRequest = { expanded = false },
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                            profiles.forEachIndexed { index, profile ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text("> ${profile.name}",
-                                            color = if (index == selectedProfileIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (index == selectedProfileIndex) FontWeight.Bold else FontWeight.Normal)
-                                    },
-                                    onClick = { onProfileSelect(index); expanded = false }
-                                )
-                            }
-                        }
-                    }
-                }
+                // Target + Relay selectors (mix & match any combination)
+                SciFiDropdown(
+                    label = "// TARGET_RESOLVER",
+                    options = targets.map { it.name },
+                    selectedIndex = selectedTargetIndex.coerceIn(0, targets.lastIndex),
+                    onSelect = onTargetSelect
+                )
 
-                val isCustom = selectedProfileIndex == profiles.size - 1
+                SciFiDropdown(
+                    label = "// RELAY_PROXY",
+                    options = relays.map { it.name },
+                    selectedIndex = selectedRelayIndex.coerceIn(0, relays.lastIndex),
+                    onSelect = onRelaySelect
+                )
+
+                val isCustom = selectedTargetIndex == targets.lastIndex || selectedRelayIndex == relays.lastIndex
+                val isRelayed = if (isCustom) {
+                    resolverUrl.trim().contains(' ')
+                } else {
+                    selectedRelayIndex > 0
+                }
 
                 // URL field
                 SciFiTextField(
@@ -190,8 +170,59 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     val statusColor = if (isRunning) NeonGreen else MaterialTheme.colorScheme.onSurfaceVariant
                     StatusChip("STATUS", if (isRunning) "ONLINE" else "OFFLINE", statusColor)
-                    StatusChip("PROTO", "ODoH", MaterialTheme.colorScheme.primary)
+                    StatusChip("MODE", if (isRelayed) "OBLIVIOUS" else "DIRECT", if (isRelayed) NeonGreen else AmberAlert)
                     StatusChip("ENC", "HPKE", CyanDim)
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun SciFiDropdown(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 2.sp)
+        Spacer(Modifier.height(6.dp))
+        Box(modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(2.dp))
+        ) {
+            Surface(
+                onClick = { expanded = true },
+                color = Color.Transparent,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("> ${options[selectedIndex]}",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.KeyboardArrowDown, null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
+            DropdownMenu(expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                options.forEachIndexed { index, name ->
+                    DropdownMenuItem(
+                        text = {
+                            Text("> $name",
+                                color = if (index == selectedIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Normal)
+                        },
+                        onClick = { onSelect(index); expanded = false }
+                    )
                 }
             }
         }

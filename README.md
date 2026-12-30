@@ -6,7 +6,7 @@ A Rust implementation of an Oblivious DNS over HTTPS (ODoH) proxy for Android, f
 
 - **Rust-Powered Proxy:** High-performance ODoH backend for enhanced privacy.
 - **Robust Config Fetching:** Implements RFC 9230 with multi-path fallbacks, automatic retries (5 attempts), and rotated User-Agents (oxidoh/0.3.0).
-- **Verified Service Providers:** Curated list of high-reliability ODoH targets and relays (Cloudflare, Crypto.sx, Tiarap).
+- **Verified Service Providers:** Curated list of high-reliability ODoH targets and relays (Cloudflare, Crypto.sx, dnscry.pt, Tiarap).
 - **Dynamic Service Switching:** Optimized background service for seamless switching between providers.
 - **Hexagonal Branding:** Custom hexagonal launcher and notification icons for a modern look.
 - **Smart Bootstrapping:** Hardcoded fallbacks for unreliable providers to ensure constant connectivity.
@@ -51,8 +51,9 @@ Select from verified high-reliability profiles:
 - **Cloudflare via Numa:** Relayed through Numa (`odoh-relay.numa.rs/relay`).
 - **Cloudflare via sh2o:** Relayed through sh2o (`odoh-relay.sh2o.link/proxy`).
 - **Crypto.sx via Fastly:** Community-maintained privacy target with Fastly relaying.
+- **dnscry.pt (Dhaka / Mumbai / Singapore / Frankfurt):** Regional ODoH targets paired with Fastly or Numa relays.
 - **Cloudflare Direct:** Direct connection to Cloudflare (Fastest, no relay).
-- **Tiarap JP Direct:** Independent high-privacy target for direct connection.
+- **Tiarap.org / Tiarap JP / dnscry.pt Dhaka Direct:** Independent high-privacy targets for direct connection.
 
 The app automatically handles ODoH configuration fetching, performs on-demand refreshes if keys expire (401 errors), and maintains a heartbeat to ensure the proxy is always active.
 
@@ -66,8 +67,14 @@ The application offers several connection profiles. Selecting a **Relayed** prof
 | **Cloudflare via Numa** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Numa's ODoH relay (`odoh-relay.numa.rs/relay`). |
 | **Cloudflare via sh2o** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using sh2o's ODoH relay (`odoh-relay.sh2o.link/proxy`). |
 | **Crypto.sx via Fastly** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Crypto.sx using Fastly's global edge network. |
+| **dnscry.pt Dhaka via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Dhaka resolver (`dac01.dnscry.pt`) relayed through Fastly. |
+| **dnscry.pt Mumbai via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Mumbai resolver (`bom02.dnscry.pt`) relayed through Fastly. |
+| **dnscry.pt Singapore via Fastly** | **Relayed** | **Maximum (Oblivious)** | Regional Singapore resolver (`sin03.dnscry.pt`) relayed through Fastly. |
+| **dnscry.pt Frankfurt via Numa** | **Relayed** | **Maximum (Oblivious)** | Regional Frankfurt resolver (`fra01.dnscry.pt`) relayed through Numa. |
 | **Cloudflare Direct** | Direct | High (Encryption) | Direct connection to Cloudflare (Resolver sees your IP). |
+| **Tiarap.org Direct** | Direct | High (Encryption) | Direct connection to Tiarap (`doh.tiarap.org/odoh`). |
 | **Tiarap JP Direct** | Direct | High (Encryption) | Direct connection to Tiarap's Japan-based privacy resolver. |
+| **dnscry.pt Dhaka Direct** | Direct | High (Encryption) | Direct connection to dnscry.pt's Dhaka node (`dac01.dnscry.pt`). |
 | **Custom ODoH** | Direct/Relay | High (Encryption) | Manually configure a custom ODoH target and optional relay. |
 
 ### The 6 Requirements for "Real" ODoH
