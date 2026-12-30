@@ -519,6 +519,8 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
     #[cfg(feature = "jni")]
     STARTUP_READY.store(true, Ordering::Relaxed);
 
+    let cancel_token = tokio_util::sync::CancellationToken::new();
+
     let target_url_str = Arc::new(config.odoh_target_url.clone());
     let proxy_url_str = config.odoh_proxy_url.as_ref().map(|s| Arc::new(s.clone()));
     let cache_ttl = config.cache_ttl;
@@ -542,6 +544,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
         let stats = stats.clone();
         let cache = cache.clone();
         let exclude_suffixes = exclude_suffixes.clone();
+        let udp_cancel = cancel_token.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             loop {
@@ -556,11 +559,19 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let stats = stats.clone();
                         let cache = cache.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
+                        let task_cancel = udp_cancel.clone();
                         tokio::spawn(async move {
-                            stat_inc(&stats.queries_udp);
-                            #[cfg(debug_assertions)] native_log("DEBUG", &format!("Handling UDP query from {}", peer));
-                            if let Err(e) = handle_query(Some(socket), None, client, resolver_url, target_url, proxy_url, data, peer, stats, cache, cache_ttl, exclude_suffixes).await {
-                                native_log("ERROR", &format!("UDP error: {}", e));
+                            tokio::select! {
+                                _ = task_cancel.cancelled() => {}
+                                res = async move {
+                                    stat_inc(&stats.queries_udp);
+                                    #[cfg(debug_assertions)] native_log("DEBUG", &format!("Handling UDP query from {}", peer));
+                                    handle_query(Some(socket), None, client, resolver_url, target_url, proxy_url, data, peer, stats, cache, cache_ttl, exclude_suffixes).await
+                                } => {
+                                    if let Err(e) = res {
+                                        native_log("ERROR", &format!("UDP error: {}", e));
+                                    }
+                                }
                             }
                         });
                     }
@@ -588,6 +599,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
          let cache = cache.clone();
          let exclude_suffixes = exclude_suffixes.clone();
          let tcp_semaphore = tcp_semaphore.clone();
+         let tcp_cancel = cancel_token.clone();
          tokio::spawn(async move {
             loop {
                 match listener.accept().await {
@@ -606,21 +618,27 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let stats = stats.clone();
                         let cache = cache.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
+                        let task_cancel = tcp_cancel.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            stat_inc(&stats.queries_tcp);
-                            let mut len_buf = [0u8; 2];
-                            if stream.read_exact(&mut len_buf).await.is_ok() {
-                                let len = u16::from_be_bytes(len_buf) as usize;
-                                // Guard against zero-length or oversized messages
-                                if len == 0 || len > 65535 {
-                                    stat_inc(&stats.malformed);
-                                    return;
-                                }
-                                let mut data = vec![0u8; len];
-                                if stream.read_exact(&mut data).await.is_ok() {
-                                    let _ = handle_query(None, Some(stream), client, resolver_url, target_url, proxy_url, Bytes::from(data), peer, stats, cache, cache_ttl, exclude_suffixes).await;
-                                }
+                            tokio::select! {
+                                _ = task_cancel.cancelled() => {}
+                                _ = async move {
+                                    stat_inc(&stats.queries_tcp);
+                                    let mut len_buf = [0u8; 2];
+                                    if stream.read_exact(&mut len_buf).await.is_ok() {
+                                        let len = u16::from_be_bytes(len_buf) as usize;
+                                        // Guard against zero-length or oversized messages
+                                        if len == 0 || len > 65535 {
+                                            stat_inc(&stats.malformed);
+                                            return;
+                                        }
+                                        let mut data = vec![0u8; len];
+                                        if stream.read_exact(&mut data).await.is_ok() {
+                                            let _ = handle_query(None, Some(stream), client, resolver_url, target_url, proxy_url, Bytes::from(data), peer, stats, cache, cache_ttl, exclude_suffixes).await;
+                                        }
+                                    }
+                                } => {}
                             }
                         });
                     }
@@ -636,22 +654,26 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
 
     tokio::select! {
         _ = &mut shutdown_rx => {
-            native_log("INFO", "Shutting down: Aborting loops");
+            native_log("INFO", "Shutting down: Aborting loops and in-flight queries");
+            cancel_token.cancel();
             udp_loop.abort();
             tcp_loop.abort();
             config_refresh_handle.abort();
         },
         _ = &mut udp_loop => {
             native_log("WARN", "UDP loop exited unexpectedly");
+            cancel_token.cancel();
             tcp_loop.abort();
             config_refresh_handle.abort();
         },
         _ = &mut tcp_loop => {
             native_log("WARN", "TCP loop exited unexpectedly");
+            cancel_token.cancel();
             udp_loop.abort();
             config_refresh_handle.abort();
         },
     }
+    drop(udp_socket);
     Ok(())
 }
 
