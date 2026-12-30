@@ -139,6 +139,8 @@ static GLOBAL_STATS: LazyLock<std::sync::RwLock<Option<Arc<Stats>>>> = LazyLock:
 static GLOBAL_CACHE: LazyLock<std::sync::RwLock<Option<DnsCache>>> = LazyLock::new(|| std::sync::RwLock::new(None));
 
 static LAST_LATENCY: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "jni")]
+static STARTUP_FAILED: AtomicBool = AtomicBool::new(false);
 
 // User-controlled switches (set from the Android UI via JNI).
 // LOG_ENABLED: record entries in the in-app "Intercept Log" (domains + status).
@@ -1444,12 +1446,14 @@ pub mod jni_api {
 
         let token = CancellationToken::new();
         let cloned_token = token.clone();
+        let shutdown_token = token.clone();
         {
             let mut lock = CANCELLATION_TOKEN.lock().unwrap();
             if let Some(prev) = lock.replace(token) {
                 prev.cancel();
             }
         }
+        STARTUP_FAILED.store(false, Ordering::Relaxed);
         
         let stats = Arc::new(Stats::new());
         if let Ok(mut w) = GLOBAL_STATS.write() {
@@ -1467,7 +1471,12 @@ pub mod jni_api {
             native_log("INFO", "Calling run_proxy...");
             match run_proxy(config, stats, rx).await {
                 Ok(_) => native_log("INFO", "run_proxy exited gracefully"),
-                Err(e) => native_log("ERROR", &format!("run_proxy exited with error: {:?}", e)),
+                Err(e) => {
+                    if !shutdown_token.is_cancelled() {
+                        STARTUP_FAILED.store(true, Ordering::Relaxed);
+                    }
+                    native_log("ERROR", &format!("run_proxy exited with error: {:?}", e));
+                }
             }
             native_log("INFO", "Proxy task finished");
         });
@@ -1484,6 +1493,14 @@ pub mod jni_api {
         _class: JClass<'local>,
     ) -> jint {
         LAST_LATENCY.load(Ordering::Relaxed) as jint
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_sms1sis_oxidoh_ProxyService_hasProxyFailed<'local>(
+        _unowned_env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+    ) -> jni::sys::jboolean {
+        STARTUP_FAILED.load(Ordering::Relaxed)
     }
 
     #[unsafe(no_mangle)]

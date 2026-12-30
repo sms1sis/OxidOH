@@ -48,8 +48,6 @@ A Rust implementation of an Oblivious DNS over HTTPS (ODoH) proxy for Android, f
 
 Select from verified high-reliability profiles:
 - **Cloudflare via Fastly:** Global relaying via Fastly's edge compute (Default).
-- **Cloudflare via Equinix:** High-performance relaying through Equinix infrastructure.
-- **Cloudflare via SURF:** Regional relaying via the SURF educational network.
 - **Cloudflare via Numa:** Relayed through Numa (`odoh-relay.numa.rs/relay`).
 - **Cloudflare via sh2o:** Relayed through sh2o (`odoh-relay.sh2o.link/proxy`).
 - **Crypto.sx via Fastly:** Community-maintained privacy target with Fastly relaying.
@@ -65,8 +63,6 @@ The application offers several connection profiles. Selecting a **Relayed** prof
 | Profile | Type | Privacy Level | Use Case |
 | :--- | :--- | :--- | :--- |
 | **Cloudflare via Fastly** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Fastly's global edge network. |
-| **Cloudflare via Equinix** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Equinix's global infrastructure. |
-| **Cloudflare via SURF** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using SURF's secure research network. |
 | **Cloudflare via Numa** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using Numa's ODoH relay (`odoh-relay.numa.rs/relay`). |
 | **Cloudflare via sh2o** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Cloudflare using sh2o's ODoH relay (`odoh-relay.sh2o.link/proxy`). |
 | **Crypto.sx via Fastly** | **Relayed** | **Maximum (Oblivious)** | Hides your IP from Crypto.sx using Fastly's global edge network. |

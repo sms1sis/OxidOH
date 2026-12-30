@@ -101,6 +101,7 @@ class ProxyService : VpnService() {
         excludeDomain: String
     ): Int
     private external fun stopProxy()
+    private external fun hasProxyFailed(): Boolean
 
     private var connectivityManager: android.net.ConnectivityManager? = null
     private var lastNetwork: android.net.Network? = null
@@ -319,7 +320,11 @@ class ProxyService : VpnService() {
                 if (BuildConfig.DEBUG) Log.d(TAG, "Waiting for Rust proxy to bind on port $listenPort...")
                 val bound = waitForProxyReady(listenPort, timeoutMs = 30_000)
                 if (!bound) {
-                    Log.e(TAG, "Rust proxy did not bind on port $listenPort within 30s — aborting")
+                    if (hasProxyFailed()) {
+                        Log.e(TAG, "Rust proxy exited with an error during startup — aborting")
+                    } else {
+                        Log.e(TAG, "Rust proxy did not bind on port $listenPort within 30s — aborting")
+                    }
                     handleStop()
                     return@launch
                 }
@@ -367,6 +372,9 @@ class ProxyService : VpnService() {
         val deadline = System.currentTimeMillis() + timeoutMs
         val addr = java.net.InetAddress.getByName("127.0.0.1")
         while (System.currentTimeMillis() < deadline && isProxyRunning) {
+            if (hasProxyFailed()) {
+                return false
+            }
             var sock: DatagramSocket? = null
             try {
                 sock = DatagramSocket()
