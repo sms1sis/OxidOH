@@ -102,6 +102,7 @@ class ProxyService : VpnService() {
     ): Int
     private external fun stopProxy()
     private external fun hasProxyFailed(): Boolean
+    private external fun isProxyReady(): Boolean
 
     private var connectivityManager: android.net.ConnectivityManager? = null
     private var lastNetwork: android.net.Network? = null
@@ -355,40 +356,19 @@ class ProxyService : VpnService() {
     }
 
     /**
-     * Polls 127.0.0.1:[port] with a minimal UDP probe every 200 ms until the
-     * Rust proxy responds (any bytes back = bound) or [timeoutMs] elapses.
-     * Returns true if the proxy is ready, false if it timed out.
+     * Waits until the Rust proxy signals readiness via [isProxyReady] or fails via
+     * [hasProxyFailed], without firing synthetic DNS queries upstream.
      */
     private fun waitForProxyReady(port: Int, timeoutMs: Long): Boolean {
-        val probe = byteArrayOf(
-            // Minimal valid DNS query for "." (root) type A — 17 bytes
-            0x00, 0x01,  // ID
-            0x01, 0x00,  // flags: standard query
-            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // counts
-            0x00,        // root label
-            0x00, 0x01,  // QTYPE A
-            0x00, 0x01   // QCLASS IN
-        )
         val deadline = System.currentTimeMillis() + timeoutMs
-        val addr = java.net.InetAddress.getByName("127.0.0.1")
         while (System.currentTimeMillis() < deadline && isProxyRunning) {
             if (hasProxyFailed()) {
                 return false
             }
-            var sock: DatagramSocket? = null
-            try {
-                sock = DatagramSocket()
-                sock.soTimeout = 200
-                sock.send(DatagramPacket(probe, probe.size, addr, port))
-                val buf = ByteArray(512)
-                sock.receive(DatagramPacket(buf, buf.size))
-                return true // got a response — proxy is up
-            } catch (_: Exception) {
-                // timeout or nothing yet — keep polling
-            } finally {
-                try { sock?.close() } catch (_: Exception) {}
+            if (isProxyReady()) {
+                return true
             }
-            Thread.sleep(200)
+            Thread.sleep(50)
         }
         return false
     }

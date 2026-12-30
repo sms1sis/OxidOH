@@ -15,8 +15,6 @@ use std::sync::LazyLock;
 use bytes::Bytes;
 use odoh_rs::{ObliviousDoHConfig, ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext, ObliviousDoHConfigContents, encrypt_query, decrypt_response, parse, compose};
 use std::io::Cursor;
-#[cfg(feature = "jni")]
-use jni::JavaVM;
 use hickory_resolver::proto::op::Message;
 
 pub struct Stats {
@@ -78,36 +76,14 @@ static LOG_WORKER: LazyLock<LogWorkerSenders> = LazyLock::new(|| {
                         match entry {
                             None => break,
                             Some(NativeLog::Message { level, msg }) => {
+                                // android_logger (tag "OxidOH") already forwards `log::*!` to
+                                // Android logcat; avoid duplicating every line via a JNI callback.
                                 match level.as_str() {
                                     "ERROR" => log::error!(target: "OxidOH-Native", "{}", msg),
                                     "WARN"  => log::warn!(target: "OxidOH-Native", "{}", msg),
                                     "INFO"  => log::info!(target: "OxidOH-Native", "{}", msg),
                                     _       => log::debug!(target: "OxidOH-Native", "{}", msg),
                                 }
-                                // Forward to Kotlin via JNI.
-                                // We use a thread-local flag so attach_current_thread is
-                                // called only once per worker-thread lifetime; subsequent
-                                // calls reuse the already-attached env via the callback.
-                                #[cfg(feature = "jni")]
-                                let _ = (|| -> Option<()> {
-                                    let jvm_guard   = JVM.read().ok()?;
-                                    let jvm         = jvm_guard.as_ref()?;
-                                    let class_guard = PROXY_SERVICE_CLASS.read().ok()?;
-                                    let class: &jni::objects::Global<jni::objects::JClass<'static>> = class_guard.as_ref()?;
-                                    jvm.attach_current_thread(|env| {
-                                        let level_j = env.new_string(&level)?;
-                                        let tag_j   = env.new_string("OxidOH-Native")?;
-                                        let msg_j   = env.new_string(&msg)?;
-                                        env.call_static_method(
-                                            class,
-                                            jni::jni_str!("nativeLog"),
-                                            jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-                                            &[(&level_j).into(), (&tag_j).into(), (&msg_j).into()],
-                                        )?;
-                                        Ok::<(), jni::errors::Error>(())
-                                    }).ok()?;
-                                    Some(())
-                                })();
                             }
                         }
                     }
@@ -141,6 +117,8 @@ static GLOBAL_CACHE: LazyLock<std::sync::RwLock<Option<DnsCache>>> = LazyLock::n
 static LAST_LATENCY: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "jni")]
 static STARTUP_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "jni")]
+static STARTUP_READY: AtomicBool = AtomicBool::new(false);
 
 // User-controlled switches (set from the Android UI via JNI).
 // LOG_ENABLED: record entries in the in-app "Intercept Log" (domains + status).
@@ -386,10 +364,6 @@ impl Resolve for DynamicResolver {
 }
 
 static ODOH_CONFIG: LazyLock<std::sync::RwLock<Option<ObliviousDoHConfig>>> = LazyLock::new(|| std::sync::RwLock::new(None));
-#[cfg(feature = "jni")]
-static JVM: LazyLock<std::sync::RwLock<Option<JavaVM>>> = LazyLock::new(|| std::sync::RwLock::new(None));
-#[cfg(feature = "jni")]
-static PROXY_SERVICE_CLASS: LazyLock<std::sync::RwLock<Option<jni::objects::Global<jni::objects::JClass<'static>>>>> = LazyLock::new(|| std::sync::RwLock::new(None));
 
 pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio::sync::oneshot::Receiver<()>) -> Result<()> {
     native_log("INFO", &format!("run_proxy entered, binding {}:{}", config.listen_addr, config.listen_port));
@@ -444,28 +418,9 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
     native_log("INFO", &format!("Listening on {} -> ODoH Target {}", addr, config.odoh_target_url));
 
     let dynamic_resolver = DynamicResolver::new();
-    // Also bootstrap one.one.one.one just in case Cloudflare Target uses it internally
+    // Bootstrap one.one.one.one just in case Cloudflare Target uses it internally
     if let Ok(ip) = "1.1.1.1".parse::<IpAddr>() {
         dynamic_resolver.update("one.one.one.one".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-    }
-
-    // Hardcoded fallbacks for common relays and targets
-    if let Ok(ip) = "172.67.140.94".parse::<IpAddr>() {
-        dynamic_resolver.update("odoh-jp.tiarap.org".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-        dynamic_resolver.update("odoh.crypto.sx".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-    }
-    if let Ok(ip) = "151.101.1.51".parse::<IpAddr>() {
-        dynamic_resolver.update("odoh-relay.edgecompute.app".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-    }
-    if let Ok(ip) = "178.104.229.30".parse::<IpAddr>() {
-        dynamic_resolver.update("odoh-relay.numa.rs".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-    }
-    if let Ok(ip) = "161.22.44.208".parse::<IpAddr>() {
-        dynamic_resolver.update("odoh-relay.sh2o.link".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-    }
-    if let Ok(ip) = "174.138.29.175".parse::<IpAddr>() {
-        dynamic_resolver.update("doh.tiarap.org".to_string(), vec![SocketAddr::new(ip, 443)]).await;
-        dynamic_resolver.update("jp.tiar.app".to_string(), vec![SocketAddr::new(ip, 443)]).await;
     }
 
     let ips = resolve_bootstrap(&target_domain, &config.bootstrap_dns, config.allow_ipv6, Some(&dynamic_resolver)).await?;
@@ -562,6 +517,8 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
     }
 
     native_log("INFO", "Starting proxy loops");
+    #[cfg(feature = "jni")]
+    STARTUP_READY.store(true, Ordering::Relaxed);
 
     let target_url_str = Arc::new(config.odoh_target_url.clone());
     let proxy_url_str = config.odoh_proxy_url.as_ref().map(|s| Arc::new(s.clone()));
@@ -1208,12 +1165,25 @@ fn extract_domain(data: &[u8]) -> String {
     if d.is_empty() { "unknown".to_string() } else { d }
 }
 
+fn hardcoded_bootstrap_fallback(domain: &str) -> Option<Vec<SocketAddr>> {
+    let ip_str = match domain {
+        "one.one.one.one" => "1.1.1.1",
+        "odoh-jp.tiarap.org" | "odoh.crypto.sx" => "172.67.140.94",
+        "odoh-relay.edgecompute.app" => "151.101.1.51",
+        "odoh-relay.numa.rs" => "178.104.229.30",
+        "odoh-relay.sh2o.link" => "161.22.44.208",
+        "doh.tiarap.org" | "jp.tiar.app" => "174.138.29.175",
+        _ => return None,
+    };
+    ip_str.parse::<IpAddr>().ok().map(|ip| vec![SocketAddr::new(ip, 443)])
+}
+
 async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, dynamic_resolver: Option<&DynamicResolver>) -> Result<Vec<SocketAddr>> {
     if let Some(resolver) = dynamic_resolver {
         let hosts = resolver.hosts.read().await;
         if let Some(addrs) = hosts.get(domain) {
             if !addrs.is_empty() {
-                native_log("INFO", &format!("Using cached/hardcoded bootstrap for {}: {:?}", domain, addrs));
+                native_log("INFO", &format!("Using cached bootstrap for {}: {:?}", domain, addrs));
                 return Ok(addrs.to_vec());
             }
         }
@@ -1266,7 +1236,7 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
             opts4.ip_strategy = LookupIpStrategy::Ipv4Only;
             
             // Try Cloudflare AND Google as fallbacks
-                         let mut fallback_config = ResolverConfig::udp_and_tcp(&hickory_resolver::config::CLOUDFLARE);
+            let mut fallback_config = ResolverConfig::udp_and_tcp(&hickory_resolver::config::CLOUDFLARE);
             let extra_servers = vec![
                 NameServerConfig::udp_and_tcp("8.8.8.8".parse().unwrap()),
                 NameServerConfig::udp_and_tcp("8.8.4.4".parse().unwrap())
@@ -1279,12 +1249,25 @@ async fn resolve_bootstrap(domain: &str, bootstrap_dns: &str, allow_ipv6: bool, 
                 .with_options(opts4)
                 .build()
                 .expect("Failed to build fallback resolver");
-            resolver4.lookup_ip(domain).await.context("Failed to resolve DoH provider (IPv4 retry)")?
+            match resolver4.lookup_ip(domain).await {
+                Ok(ips) => ips,
+                Err(fallback_err) => {
+                    if let Some(addrs) = hardcoded_bootstrap_fallback(domain) {
+                        native_log("WARN", &format!("Bootstrap DNS failed for {} ({:?}); using hardcoded fallback {:?}", domain, fallback_err, addrs));
+                        return Ok(addrs);
+                    }
+                    return Err(fallback_err).context("Failed to resolve DoH provider (IPv4 retry)");
+                }
+            }
         }
     };
     
     let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(ip, 443)).collect();
     if addrs.is_empty() {
+        if let Some(fallback_addrs) = hardcoded_bootstrap_fallback(domain) {
+            native_log("WARN", &format!("No IPs returned for {}; using hardcoded fallback {:?}", domain, fallback_addrs));
+            return Ok(fallback_addrs);
+        }
         return Err(anyhow::anyhow!("No IPs found for {}", domain));
     }
     
@@ -1301,14 +1284,6 @@ fn create_client(config: &Config, resolver: Arc<DynamicResolver>) -> Result<Clie
         .pool_idle_timeout(Duration::from_secs(config.max_idle_time.max(10)))
         .pool_max_idle_per_host(16)
         .connect_timeout(Duration::from_secs(15));
-
-    // Some ODoH proxies/relays (e.g. Hiddify) present CA certs as end-entity certs.
-    // Only bypass TLS verification when a proxy is configured; direct target connections
-    // should always be fully verified.
-    if config.odoh_proxy_url.is_some() {
-        native_log("WARN", "ODoH Proxy configured: allowing invalid certificates for proxy compatibility");
-        builder = builder.danger_accept_invalid_certs(true);
-    }
 
     if config.http11 { builder = builder.http1_only(); }
 
@@ -1362,24 +1337,12 @@ pub mod jni_api {
                 .with_max_level(filter)
                 .with_tag("OxidOH")
          );
-         
-         if let Ok(jvm) = env.get_java_vm() {
-             if let Ok(mut w) = JVM.write() {
-                 *w = Some(jvm);
-             }
-         }
-
-         if let Ok(class) = env.find_class(jni::strings::JNIString::from("io/github/sms1sis/oxidoh/ProxyService")) {
-             if let Ok(global_ref) = env.new_global_ref(class) {
-                 if let Ok(mut w) = PROXY_SERVICE_CLASS.write() {
-                     *w = Some(global_ref);
-                 }
-             }
-         }
 
          #[cfg(target_os = "android")]
          rustls_platform_verifier::android::init_with_env(env, _context).ok();
-         native_log("INFO", "Logger, JVM and Global Class Ref initialized");
+         #[cfg(not(target_os = "android"))]
+         let _ = env;
+         native_log("INFO", "Logger initialized");
          Ok::<(), jni::errors::Error>(())
          }).resolve::<jni::errors::LogErrorAndDefault>();
     }
@@ -1454,6 +1417,7 @@ pub mod jni_api {
             }
         }
         STARTUP_FAILED.store(false, Ordering::Relaxed);
+        STARTUP_READY.store(false, Ordering::Relaxed);
         
         let stats = Arc::new(Stats::new());
         if let Ok(mut w) = GLOBAL_STATS.write() {
@@ -1479,6 +1443,7 @@ pub mod jni_api {
                 }
             }
             native_log("INFO", "Proxy task finished");
+            STARTUP_READY.store(false, Ordering::Relaxed);
         });
         
         native_log("INFO", "Proxy task spawned");
@@ -1501,6 +1466,14 @@ pub mod jni_api {
         _class: JClass<'local>,
     ) -> jni::sys::jboolean {
         STARTUP_FAILED.load(Ordering::Relaxed)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_sms1sis_oxidoh_ProxyService_isProxyReady<'local>(
+        _unowned_env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+    ) -> jni::sys::jboolean {
+        STARTUP_READY.load(Ordering::Relaxed)
     }
 
     #[unsafe(no_mangle)]
@@ -1593,6 +1566,7 @@ pub mod jni_api {
         if let Some(token) = lock.take() {
             token.cancel();
         }
+        STARTUP_READY.store(false, Ordering::Relaxed);
         // NOTE: the log worker is process-lifetime (static LazyLock) and must NOT be shut
         // down here. Shutting it down made every later proxy restart (network change,
         // settings change, VPN off/on) drop all query logs into a closed channel.
@@ -1717,5 +1691,14 @@ mod tests {
     fn test_zero_ttls_truncated_does_not_panic() {
         let mut truncated = vec![0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x05];
         zero_ttls_in_response(&mut truncated);
+    }
+
+    #[test]
+    fn test_hardcoded_bootstrap_fallback() {
+        let numa = hardcoded_bootstrap_fallback("odoh-relay.numa.rs").expect("numa fallback");
+        assert_eq!(numa, vec!["178.104.229.30:443".parse::<SocketAddr>().unwrap()]);
+        let sh2o = hardcoded_bootstrap_fallback("odoh-relay.sh2o.link").expect("sh2o fallback");
+        assert_eq!(sh2o, vec!["161.22.44.208:443".parse::<SocketAddr>().unwrap()]);
+        assert!(hardcoded_bootstrap_fallback("unknown.example.invalid").is_none());
     }
 }
