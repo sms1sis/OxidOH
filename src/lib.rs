@@ -1422,10 +1422,18 @@ pub mod jni_api {
         STARTUP_FAILED.store(false, Ordering::Relaxed);
         STARTUP_READY.store(false, Ordering::Relaxed);
         
-        let stats = Arc::new(Stats::new());
-        if let Ok(mut w) = GLOBAL_STATS.write() {
-            *w = Some(stats.clone());
-        }
+        // Reuse existing stats so switching targets/relays preserves counters
+        // until the user explicitly taps Clear Stats.
+        let stats = {
+            let mut w = GLOBAL_STATS.write().unwrap();
+            if let Some(existing) = w.as_ref() {
+                existing.clone()
+            } else {
+                let s = Arc::new(Stats::new());
+                *w = Some(s.clone());
+                s
+            }
+        };
 
         let _handle = RUNTIME.spawn(async move {
             native_log("INFO", "Proxy task started inside runtime");

@@ -295,10 +295,10 @@ class MainActivity : ComponentActivity() {
                         if (BuildConfig.DEBUG) Log.d("OxidOH", "UI Latency update: $newLat ms")
                         latency = newLat
                     }
-                    if (telemetryEnabled) stats = ProxyService.getStats()
                 }
-                // Fetch logs always — not just when running — so the viewer
-                // stays populated after the proxy stops and shows final entries.
+                // Fetch logs and stats always — not just when running — so both
+                // viewers stay populated after restarts and when stopped.
+                if (telemetryEnabled) stats = ProxyService.getStats()
                 logs = ProxyService.getLogs()
                 delay(1000)
             }
