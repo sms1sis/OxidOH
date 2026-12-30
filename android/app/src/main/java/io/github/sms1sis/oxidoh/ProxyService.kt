@@ -384,17 +384,23 @@ class ProxyService : VpnService() {
 
     private fun startHeartbeat(resolverUrl: String, interval: Long) {
         stopHeartbeat()
+        // In relayed mode ("<target> <relay>"), ping only the relay URL so we never
+        // send a malformed path or leak a direct connection to the target resolver.
+        val heartbeatUrl = resolverUrl.trim().split(Regex("\\s+")).let {
+            if (it.size > 1) it[1] else it[0]
+        }
+        if (heartbeatUrl.isBlank()) return
         heartbeatJob = serviceScope.launch(Dispatchers.IO) {
-            // Use direct HTTPS HEAD to the DoH resolver URL instead of DNS wire packets.
+            // Use direct HTTPS HEAD to the endpoint URL instead of DNS wire packets.
             // This means:
             //  - heartbeat activity never appears in query logs or stats counters
             //  - no fake DNS traffic inflates UDP/cache-miss counters
-            //  - latency reflects real ODoH round-trip time
-            if (BuildConfig.DEBUG) Log.d(TAG, "Starting HTTPS heartbeat to $resolverUrl")
+            //  - latency reflects real endpoint round-trip time
+            if (BuildConfig.DEBUG) Log.d(TAG, "Starting HTTPS heartbeat to $heartbeatUrl")
             while (isActive && isProxyRunning) {
                 val start = System.currentTimeMillis()
                 try {
-                    val conn = URL(resolverUrl).openConnection() as HttpURLConnection
+                    val conn = URL(heartbeatUrl).openConnection() as HttpURLConnection
                     conn.requestMethod = "HEAD"
                     conn.connectTimeout = 5000
                     conn.readTimeout = 5000
